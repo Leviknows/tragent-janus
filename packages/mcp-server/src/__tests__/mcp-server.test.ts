@@ -1,0 +1,430 @@
+import { once } from 'node:events';
+import { request, type IncomingMessage, type OutgoingHttpHeaders } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  JanusServiceError, type BarSnapshot, type IndicatorSeries, type MarketCoreService,
+} from '@tragent-janus/protocol';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { WebSocket } from 'ws';
+import {
+  assertLoopbackHost,
+  createJanusMcpServer,
+  createLoopbackBridge,
+  extractToken,
+  generatePairingToken,
+  isAllowedLoopbackHostHeader,
+  isAllowedLoopbackOriginHeader,
+  safeJsonError,
+  verifyTokenConstantTime,
+  type LoopbackBridge,
+} from '../index.js';
+
+const market = { venue: 'binance', marketType: 'spot', symbol: 'BTCUSDT' } as const;
+const query = { market, timeframe: '1m', asOfMs: 60_000 } as const;
+const snapshotVersion = 'a'.repeat(64);
+const indicators = [{ kind: 'ema', params: { period: 1 } }] as const;
+const snapshot: BarSnapshot = {
+  meta: {
+    ...query, snapshotVersion, fromMs: 0, toMs: 59_999, barCount: 1,
+    hasUnclosedTail: false, gaps: [], generatedAtMs: 61_000,
+  },
+  bars: [{
+    openMs: 0, closeMs: 59_999, open: 2, high: 4, low: 1, close: 3, volume: 5, closed: true,
+  }],
+};
+const series: IndicatorSeries[] = [{
+  spec: { ...indicators[0], id: 'ema-1', source: 'canonical', pane: 'overlay' },
+  snapshotVersion,
+  points: [{ openMs: 0, values: { value: 3 } }],
+}];
+
+const marketCore: MarketCoreService = {
+  async getBars(request) {
+    expect(request).toEqual({ ...query, limit: 200, includeUnclosed: true });
+    return snapshot;
+  },
+  async getSnapshot(version) {
+    return version === snapshotVersion ? snapshot : null;
+  },
+  async getIndicators(request) {
+    expect(request).toEqual('snapshotVersion' in request
+      ? { snapshotVersion, indicators }
+      : { ...query, limit: 200, includeUnclosed: true, indicators });
+    return { meta: snapshot.meta, series };
+  },
+  async inspectAsOf(request) {
+    expect(request).toEqual({ ...query, limit: 200, indicators });
+    return { snapshot, indicators: series };
+  },
+};
+
+async function connectMcp(core = marketCore) {
+  const server = createJanusMcpServer({ marketCore: core });
+  const client = new Client({ name: 'janus-test', version: '1.0.0' });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  onTestFinished(() => server.close());
+  onTestFinished(() => client.close());
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  return client;
+}
+
+async function startBridge(allowedOrigins?: readonly string[]) {
+  const bridge = await createLoopbackBridge({ marketCore, allowedOrigins });
+  onTestFinished(() => bridge.close());
+  return bridge;
+}
+
+async function http(
+  bridge: LoopbackBridge,
+  path: string,
+  headers: OutgoingHttpHeaders = {},
+  body?: string,
+  method = body === undefined ? 'GET' : 'POST',
+) {
+  const req = request(bridge.url + path, { method, headers });
+  const response = once(req, 'response');
+  req.end(body);
+  const [res] = await response as [IncomingMessage];
+  let text = '';
+  for await (const chunk of res.setEncoding('utf8')) text += chunk;
+  return { status: res.statusCode, headers: res.headers, body: text && JSON.parse(text) };
+}
+
+async function connectWs(url: string, headers: OutgoingHttpHeaders = {}) {
+  const ws = new WebSocket(url, { headers });
+  await once(ws, 'open');
+  onTestFinished(() => ws.terminate());
+  return ws;
+}
+
+async function rpc(ws: WebSocket, message: string | object) {
+  const reply = once(ws, 'message');
+  ws.send(typeof message === 'string' ? message : JSON.stringify(message));
+  const [data] = await reply;
+  return JSON.parse(data.toString());
+}
+
+const reads = [
+  { name: 'get_bars', params: query, expected: snapshot, path: '/api/v1/bars' },
+  {
+    name: 'get_snapshot', params: { snapshotVersion }, expected: snapshot,
+    path: `/api/v1/snapshots/${snapshotVersion}`,
+  },
+  {
+    name: 'get_indicators', params: { snapshotVersion, indicators },
+    expected: { meta: snapshot.meta, series }, path: '/api/v1/indicators',
+  },
+  {
+    name: 'get_indicators', params: { ...query, indicators },
+    expected: { meta: snapshot.meta, series }, path: '/api/v1/indicators',
+  },
+  {
+    name: 'inspect_as_of', params: { ...query, indicators },
+    expected: { snapshot, indicators: series }, path: '/api/v1/inspect-as-of',
+  },
+];
+
+describe('loopback security', () => {
+  it('binds only to the IPv4 loopback literal', () => {
+    assertLoopbackHost('127.0.0.1');
+    for (const host of ['::', '::1', 'localhost', '0.0.0.0', '192.168.1.10', '127.0.0.2']) {
+      expect(() => assertLoopbackHost(host)).toThrow();
+    }
+  });
+
+  it('requires an exact loopback authority with the listening port', () => {
+    for (const host of ['127.0.0.1:5179', 'LOCALHOST:5179', '[::1]:5179']) {
+      expect(isAllowedLoopbackHostHeader(host, 5179)).toBe(true);
+    }
+    for (const host of [
+      undefined, 'evil.com', '127.0.0.1.evil.com:5179', 'user@localhost:5179',
+      'localhost', 'localhost:5173', '127.1:5179', '127.0.0.1:05179',
+    ]) {
+      expect(isAllowedLoopbackHostHeader(host, 5179)).toBe(false);
+    }
+  });
+
+  it('allows absent Origin, the bound port and explicit additional loopback origins only', () => {
+    const vite = 'http://127.0.0.1:5179';
+    for (const origin of [undefined, 'http://localhost:7000', 'http://127.0.0.1:7000', 'http://[::1]:7000']) {
+      expect(isAllowedLoopbackOriginHeader(origin, 7000)).toBe(true);
+    }
+    expect(isAllowedLoopbackOriginHeader(vite, 7000)).toBe(false);
+    expect(isAllowedLoopbackOriginHeader(vite, 7000, [vite])).toBe(true);
+    expect(isAllowedLoopbackOriginHeader('http://localhost:5179', 7000, [vite])).toBe(false);
+    for (const origin of [
+      '', 'null', 'javascript:alert(1)', 'https://evil.com', 'https://localhost:7000',
+      'http://127.0.0.1.evil.com:7000', 'http://user@localhost:7000', 'http://127.1:7000',
+      'http://localhost:7000/', 'http://localhost:7000?x', 'http://localhost:7000#x',
+    ]) {
+      expect(isAllowedLoopbackOriginHeader(origin, 7000, [origin])).toBe(false);
+    }
+  });
+
+  it('extracts the supported credentials and compares tokens as UTF-8', () => {
+    const token = generatePairingToken();
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(generatePairingToken()).not.toBe(token);
+    expect(extractToken({ authorization: 'Bearer abc' }, 'other')).toBe('abc');
+    expect(extractToken({ 'x-janus-token': 'xyz' })).toBe('xyz');
+    expect(extractToken({}, 'ws')).toBe('ws');
+    expect(extractToken({ authorization: 'Basic abc' })).toBeUndefined();
+    expect(verifyTokenConstantTime(token, token)).toBe(true);
+    expect(verifyTokenConstantTime('é', 'a')).toBe(false);
+    expect(verifyTokenConstantTime(undefined, token)).toBe(false);
+    expect(verifyTokenConstantTime('', '')).toBe(false);
+  });
+
+  it('preserves the public service error and its status', () => {
+    const err = new JanusServiceError('RATE_LIMITED', 'Slow down', 429, { retryMs: 100 });
+    expect(safeJsonError(err)).toEqual({
+      statusCode: 429,
+      body: { error: { code: 'RATE_LIMITED', message: 'Slow down', details: { retryMs: 100 } } },
+    });
+  });
+});
+
+describe('stdio MCP tools over the SDK transport', () => {
+  it('lists only four read-only tools and advertises both indicator inputs', async () => {
+    const client = await connectMcp();
+    const { tools } = await client.listTools();
+    expect(tools.map(tool => tool.name)).toEqual([
+      'get_bars', 'get_snapshot', 'get_indicators', 'inspect_as_of',
+    ]);
+    for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(true);
+    expect(tools[2]?.inputSchema).toMatchObject({
+      type: 'object',
+      required: ['indicators'],
+      properties: {
+        snapshotVersion: { type: 'string' }, market: { type: 'object' },
+        timeframe: { type: 'string' }, indicators: { type: 'array' },
+      },
+    });
+  });
+
+  it.each(reads)('returns the exact $name snapshot as text and structured data (#%#)', async ({
+    name, params, expected,
+  }) => {
+    const client = await connectMcp();
+    const response = await client.callTool({ name, arguments: params });
+    expect(response.isError).toBeFalsy();
+    expect(response.structuredContent).toEqual(expected);
+    expect(response.content).toEqual([{ type: 'text', text: JSON.stringify(expected) }]);
+  });
+
+  it.each([
+    ['get_snapshot', { snapshotVersion: 'b'.repeat(64) }, 'SNAPSHOT_NOT_FOUND'],
+    ['get_snapshot', { snapshotVersion: 'bad' }, 'INVALID_PARAMS'],
+    ['get_bars', { ...query, limit: 0 }, 'INVALID_PARAMS'],
+    ['get_indicators', { indicators }, 'INVALID_PARAMS'],
+    ['inspect_as_of', { ...query, asOfMs: null }, 'INVALID_PARAMS'],
+  ] as const)('returns JSON errors for %s (#%#)', async (name, params, code) => {
+    const client = await connectMcp();
+    const response = CallToolResultSchema.parse(await client.callTool({ name, arguments: params }));
+    expect(response.isError).toBe(true);
+    const [item] = response.content;
+    if (item?.type !== 'text') throw new Error('Expected a text error');
+    expect(JSON.parse(item.text)).toMatchObject({ error: { code, message: expect.any(String) } });
+  });
+
+  it('keeps unexpected service failures private', async () => {
+    const client = await connectMcp({
+      ...marketCore, async getBars() { throw new Error('private diagnostic'); },
+    });
+    const response = await client.callTool({ name: 'get_bars', arguments: query });
+    expect(response.isError).toBe(true);
+    expect(JSON.stringify(response)).not.toContain('private diagnostic');
+  });
+});
+
+describe('HTTP bridge', () => {
+  it('rejects non-loopback binding synchronously', () => {
+    for (const host of ['0.0.0.0', '192.168.1.10']) {
+      expect(() => createLoopbackBridge({ host, marketCore })).toThrow(/127\.0\.0\.1/);
+    }
+  });
+
+  it('rejects an invalid port before listening', () => {
+    for (const port of [-1, 65536, 42.5]) {
+      expect(() => createLoopbackBridge({ marketCore, port })).toThrow(/port/);
+    }
+  });
+
+  it('returns only public health data on the assigned port', async () => {
+    const bridge = await startBridge();
+    expect(bridge.port).toBeGreaterThan(0);
+    expect(bridge.url).toBe(`http://127.0.0.1:${bridge.port}`);
+    const { status, body } = await http(bridge, '/health', { Host: `localhost:${bridge.port}` });
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      ok: true, service: 'tragent-janus-mcp-bridge', version: '0.1.0', mode: 'read-only',
+    });
+    expect(JSON.stringify(body)).not.toContain(bridge.token);
+  });
+
+  it('checks Host and Origin before health, authentication and preflight', async () => {
+    const bridge = await startBridge();
+    const noHost = request(bridge.url + '/health', { setHost: false });
+    const response = once(noHost, 'response');
+    noHost.end();
+    const [res] = await response as [IncomingMessage];
+    res.resume();
+    expect(res.statusCode).toBe(403);
+    for (const Host of ['evil.com', '127.0.0.1.evil.com', `user@localhost:${bridge.port}`]) {
+      expect(await http(bridge, '/health', { Host })).toMatchObject({
+        status: 403, body: { error: { code: 'FORBIDDEN_ORIGIN' } },
+      });
+    }
+    for (const method of ['POST', 'OPTIONS']) {
+      const response = await http(bridge, '/api/v1/bars', { Origin: 'https://evil.com' }, '', method);
+      expect(response).toMatchObject({ status: 403, body: { error: { code: 'FORBIDDEN_ORIGIN' } } });
+      expect(response.headers['access-control-allow-origin']).toBeUndefined();
+    }
+  });
+
+  it('allows preflight for a configured Vite origin without a token', async () => {
+    const Origin = 'http://127.0.0.1:5179';
+    const bridge = await startBridge([Origin]);
+    const preflight = await http(bridge, '/api/v1/bars', {
+      Origin, 'Access-Control-Request-Method': 'POST',
+    }, undefined, 'OPTIONS');
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers['access-control-allow-origin']).toBe(Origin);
+    expect(preflight.headers['access-control-allow-headers']).toMatch(/X-Janus-Token/i);
+    const response = await http(bridge, '/health', { Origin: bridge.url });
+    expect(response.headers['access-control-allow-origin']).toBe(bridge.url);
+  });
+
+  it('rejects other loopback ports until explicitly allowed on HTTP and WS', async () => {
+    const bridge = await startBridge();
+    const Origin = 'http://localhost:' + (bridge.port === 5179 ? 5173 : 5179);
+    expect((await http(bridge, '/health', { Origin })).status).toBe(403);
+    const headers = { Origin, 'X-Janus-Token': bridge.token };
+    await expect(connectWs(bridge.wsUrl, headers)).rejects.toThrow('Unexpected server response: 403');
+  });
+
+  it('rejects missing, wrong and query-string credentials on API routes', async () => {
+    const bridge = await startBridge();
+    const path = '/api/v1/bars';
+    for (const response of [
+      await http(bridge, path),
+      await http(bridge, path, { Authorization: 'Bearer wrong' }, '{}'),
+      await http(bridge, path + '?token=' + bridge.token, {}, '{}'),
+    ]) {
+      expect(response).toMatchObject({ status: 401, body: { error: { code: 'UNAUTHORIZED' } } });
+    }
+  });
+
+  it.each(reads)('matches MCP on $path (#%#)', async ({ name, params, path, expected }) => {
+    const bridge = await startBridge();
+    const client = await connectMcp();
+    const mcp = await client.callTool({ name, arguments: params });
+    const headers: Record<string, string> = name === 'get_bars'
+      ? { Authorization: `Bearer ${bridge.token}` } : { 'X-Janus-Token': bridge.token };
+    const body = name === 'get_snapshot' ? undefined : JSON.stringify(params);
+    const result = await http(bridge, path, headers, body);
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual(expected);
+    expect(result.body).toEqual(mcp.structuredContent);
+  });
+
+  it('returns JSON errors for invalid input, missing snapshots and unknown paths', async () => {
+    const bridge = await startBridge();
+    const headers = { 'X-Janus-Token': bridge.token };
+    for (const body of ['{', '{}']) {
+      expect(await http(bridge, '/api/v1/bars', headers, body)).toMatchObject({
+        status: 400, body: { error: { code: 'INVALID_PARAMS' } },
+      });
+    }
+    expect(await http(bridge, '/api/v1/snapshots/' + 'b'.repeat(64), headers)).toMatchObject({
+      status: 404, body: { error: { code: 'SNAPSHOT_NOT_FOUND' } },
+    });
+    expect(await http(bridge, '/api/v1/unknown', headers)).toMatchObject({
+      status: 404, body: { error: { message: expect.any(String) } },
+    });
+  });
+
+  it('limits fixed and chunked bodies by bytes and remains available', async () => {
+    const bridge = await startBridge();
+    const headers = { 'X-Janus-Token': bridge.token };
+    const body = 'é'.repeat(524_289);
+    for (const extra of [
+      { 'Content-Length': String(Buffer.byteLength(body)) }, { 'Transfer-Encoding': 'chunked' },
+    ]) {
+      const res = await http(bridge, '/api/v1/bars', { ...headers, ...extra }, body);
+      expect(res.status).toBe(413);
+    }
+    const exact = JSON.stringify(query).padEnd(1_048_576);
+    expect((await http(bridge, '/api/v1/bars', headers, exact)).body).toEqual(snapshot);
+    expect((await http(bridge, '/health')).status).toBe(200);
+  });
+});
+
+describe('WebSocket bridge', () => {
+  it('rejects untrusted authorities, origins, credentials and wrong upgrade paths', async () => {
+    const { wsUrl, token } = await startBridge();
+    const auth = { 'X-Janus-Token': token };
+    const denied = async (url: string, headers: OutgoingHttpHeaders, status: number) => {
+      await expect(connectWs(url, headers)).rejects.toThrow(`Unexpected server response: ${status}`);
+    };
+    await denied(wsUrl, { Host: 'evil.com' }, 403);
+    await denied(wsUrl, { Host: '127.0.0.1.evil.com', ...auth }, 403);
+    await denied(wsUrl + '?token=' + token, { Origin: 'https://evil.com' }, 403);
+    await denied(wsUrl, {}, 401);
+    await denied(wsUrl, { Authorization: 'Bearer wrong' }, 401);
+    await denied(wsUrl + '?token=wrong', {}, 401);
+    await denied(wsUrl + '?token=' + token + '?extra', {}, 401);
+    await denied(wsUrl + '/elsewhere', auth, 404);
+  });
+
+  it('supports both header formats and all read methods with matching ids', async () => {
+    const { wsUrl, token } = await startBridge();
+    const ws = await connectWs(wsUrl, { Authorization: `Bearer ${token}` });
+    for (const [id, { name, params, expected }] of reads.entries()) {
+      expect(await rpc(ws, { id, method: name, params })).toEqual({ id, ok: true, result: expected });
+    }
+    const second = await connectWs(wsUrl, { 'X-Janus-Token': token });
+    expect(await rpc(second, { id: 'p', method: 'ping' })).toEqual({
+      id: 'p', ok: true, result: { pong: true },
+    });
+  });
+
+  it('accepts a query token with an allowed Origin and recovers from bad messages', async () => {
+    const Origin = 'http://localhost:5173';
+    const { wsUrl, token } = await startBridge([Origin]);
+    const ws = await connectWs(wsUrl + '?token=' + token, { Origin });
+    expect(await rpc(ws, '{')).toMatchObject({
+      id: null, ok: false, error: { code: 'INVALID_PARAMS' },
+    });
+    for (const method of ['unknown', 'get_bars']) {
+      expect(await rpc(ws, { id: 'a', method })).toMatchObject({
+        id: 'a', ok: false, error: { code: 'INVALID_PARAMS' },
+      });
+    }
+    expect(await rpc(ws, {
+      id: 5, method: 'get_snapshot', params: { snapshotVersion: 'b'.repeat(64) },
+    })).toMatchObject({ id: 5, ok: false, error: { code: 'SNAPSHOT_NOT_FOUND' } });
+    expect(await rpc(ws, { id: 6, method: 'ping' })).toMatchObject({ id: 6, ok: true });
+  });
+
+  it('closes an oversized message with code 1009 and keeps serving other clients', async () => {
+    const bridge = await startBridge();
+    const ws = await connectWs(bridge.wsUrl, { 'X-Janus-Token': bridge.token });
+    const closed = once(ws, 'close');
+    ws.send('x'.repeat(1_048_577));
+    expect((await closed)[0]).toBe(1009);
+    expect((await http(bridge, '/health')).status).toBe(200);
+  });
+
+  it('closes active sockets and allows repeated shutdown', async () => {
+    const bridge = await startBridge();
+    const ws = await connectWs(bridge.wsUrl, { 'X-Janus-Token': bridge.token });
+    const closed = once(ws, 'close');
+    await bridge.close();
+    await closed;
+    await bridge.close();
+  });
+});
