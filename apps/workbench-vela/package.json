@@ -1,0 +1,19 @@
+{
+  "name": "@tragent-janus/workbench-vela",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5181",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "e2e": "node scripts/e2e-verify.mjs"
+  },
+  "dependencies": {
+    "@tragent-janus/adapter-vela": "workspace:*",
+    "@tragent-janus/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "vite": "^8.0.0"
+  }
+}

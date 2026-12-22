@@ -6,3 +6,5 @@ coverage/
 .vite/
 apps/poc-tradecanvas/poc-results/
 apps/workbench/e2e-results/
+apps/poc-vela/poc-results/
+apps/workbench-vela/e2e-results/

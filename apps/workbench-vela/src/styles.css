@@ -1,0 +1,434 @@
+:root {
+  color-scheme: dark;
+  --janus-graphite: #131416;
+  --janus-surface: #1b1c20;
+  --janus-edge: #34363e;
+  --janus-muted: #a3a7b2;
+  --janus-ink: #e8e9eb;
+  --janus-accent: #b6aeff;
+  --janus-live: #56d8b1;
+  --janus-loss: #ff7c86;
+  --janus-warn: #efc77a;
+  --janus-owner: #8ad3ff;
+  --janus-tint: color-mix(in srgb, var(--janus-ink) 5%, transparent);
+}
+:root[data-janus-theme="light"],
+:root:has([data-vela-theme="light"]),
+:root:has(.vela-ui[data-theme="light"]) {
+  color-scheme: light;
+  --janus-graphite: #fff;
+  --janus-surface: #fff;
+  --janus-edge: #dedfe5;
+  --janus-muted: #646975;
+  --janus-ink: #22242b;
+  --janus-accent: #5545b9;
+  --janus-live: #067454;
+  --janus-loss: #b5273c;
+  --janus-warn: #965909;
+  --janus-owner: #006498;
+}
+
+body { margin: 0; overflow: hidden; background: var(--janus-graphite); }
+#chart-host { position: relative; width: 100vw; height: 100dvh; overflow: hidden; }
+
+/* Keep unlayered form styles off Vela's own controls. */
+:is(#bridge, #replay-popup, #ai-panel, #notice, #janus-menu-popover) {
+  box-sizing: border-box;
+  font: 13px/1.45 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--janus-ink);
+}
+:is(#bridge, #replay-popup, #ai-panel) :is(input, select, button) {
+  box-sizing: border-box;
+  color: inherit;
+  background: var(--janus-tint);
+  font: inherit;
+  font-weight: 500;
+  border-radius: 6px;
+  border: 1px solid var(--janus-edge);
+  height: 28px;
+  padding: 0 8px;
+}
+:is(#bridge, #replay-popup, #ai-panel) button:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+:is(#bridge, #replay-popup, #ai-panel) :is(button, select) { cursor: pointer; }
+:is(#bridge, #replay-popup, #ai-panel) :is(button, select):hover {
+  background: color-mix(in srgb, var(--janus-ink) 10%, transparent);
+}
+:is(#bridge, #replay-popup, #ai-panel, #janus-menu-popover) :focus-visible {
+  outline: 2px solid var(--janus-accent);
+  outline-offset: 1px;
+}
+:is(#bridge, #replay-popup) :disabled { opacity: .62; cursor: default; }
+#ai-panel button svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:is(#bridge, #replay-popup, #notice, #janus-menu-popover) {
+  inset: 50px 12px auto auto;
+  margin: 0;
+  width: min(320px, 100vw - 24px);
+  max-height: calc(100dvh - 62px);
+  padding: 16px;
+  background: var(--janus-surface);
+  border: 1px solid var(--janus-edge);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px #0003;
+}
+#replay-popup { inset-inline: 0; margin-inline: auto; }
+:is(#bridge, #replay-popup) label { display: block; margin: 12px 0; color: var(--janus-muted); font-size: 12px; }
+:is(#bridge, #replay-popup) input { display: block; width: 100%; margin-top: 6px; color: var(--janus-ink); height: 34px; }
+:is(#bridge, #replay-popup) button {
+  width: 100%;
+  height: 34px;
+  color: var(--janus-accent);
+  border-color: color-mix(in srgb, currentColor 32%, transparent);
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
+}
+#bridge #bridge-feedback { margin: 10px 0 0; font-size: 12px; color: var(--janus-warn); overflow-wrap: anywhere; }
+#bridge #bridge-feedback:empty { display: none; }
+#notice {
+  inset: auto 0 44px;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: min(520px, 90vw);
+  padding: 9px 14px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+#janus-menu-popover {
+  width: max-content;
+  min-width: min(180px, 100vw - 24px);
+  max-width: min(320px, 100vw - 24px);
+  padding: 5px;
+  overflow-y: auto;
+}
+#janus-menu-popover :is(button, label):not([hidden]) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#janus-menu-popover :is(button:enabled, label:not(:has(:disabled))):hover { background: var(--janus-tint); }
+#janus-menu-popover :is(button:disabled, label:has(:disabled)) { opacity: .62; cursor: default; }
+#janus-menu-popover :is([aria-checked="true"], label:has(:checked)) { color: var(--janus-accent); }
+#janus-menu-popover input[type="checkbox"] { margin: 0; accent-color: var(--janus-accent); cursor: inherit; }
+#janus-menu-popover :is(hr, [role="separator"]) { border: 0; border-top: 1px solid var(--janus-edge); margin: 5px; }
+
+#ai-panel {
+  max-height: 100%;
+  padding: 14px;
+  font-size: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#ai-panel h2 { margin: 0; font-size: 12px; font-weight: 650; }
+#ai-panel dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  margin: 12px 0 0;
+}
+#ai-panel dt { color: var(--janus-muted); white-space: nowrap; }
+#ai-panel dd {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: 6px;
+  text-align: right;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#ai-panel #active-market { font-weight: 550; }
+#ai-panel #version {
+  color: var(--janus-accent);
+  font: 11px ui-monospace, monospace;
+  letter-spacing: .02em;
+}
+#ai-panel #copy {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--janus-muted);
+  border-color: transparent;
+  background: transparent;
+}
+#ai-panel #copy:hover { color: var(--janus-ink); background: var(--janus-tint); }
+#ai-panel :is(#connection, #stream-status) { color: var(--janus-muted); font-weight: 550; }
+#ai-panel [data-live="true"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--janus-live);
+}
+#ai-panel #stream-status[data-state="error"] { color: var(--janus-warn); }
+#ai-panel #janus-external-panel-mount:not(:empty) {
+  border-top: 1px solid var(--janus-edge);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
+/* Keep the kit's own palette and layers intact outside Janus content. */
+:is(.janus-symbol-dialog, .janus-indicator-dialog, .janus-side-panel) {
+  --janus-bg: var(--vela-surface, var(--janus-surface));
+  --janus-raised: var(--vela-surface-elev, var(--janus-surface));
+  --janus-line: var(--vela-border, var(--janus-edge));
+  --janus-fg: var(--vela-fg, var(--janus-ink));
+  --janus-secondary: color-mix(in srgb, var(--vela-fg-muted, var(--janus-muted)) 72%, var(--janus-fg));
+  --janus-action: var(--vela-accent-bright, var(--janus-accent));
+  --janus-hover: var(--vela-hover, var(--janus-tint));
+  --janus-selected: color-mix(in srgb, var(--janus-action) 12%, transparent);
+  --janus-up: color-mix(in srgb, var(--vela-up, var(--janus-live)) 60%, var(--janus-fg));
+  --janus-down: color-mix(in srgb, var(--vela-down, var(--janus-loss)) 60%, var(--janus-fg));
+  color: var(--janus-fg);
+  background: var(--janus-bg);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-janus-theme="light"] :is(.janus-symbol-dialog, .janus-indicator-dialog, .janus-side-panel) {
+  --janus-action: color-mix(in srgb, var(--vela-accent, var(--janus-accent)) 72%, var(--janus-fg));
+}
+
+/* The picker modules supply their own layered grids and container queries. */
+.vela-dialog:has(.janus-symbol-dialog) {
+  width: min(860px, 94vw);
+  max-width: none;
+  height: min(640px, 88dvh);
+}
+.vela-dialog:has(.janus-indicator-dialog) {
+  width: min(1080px, 95vw);
+  max-width: none;
+  height: min(680px, 88dvh);
+}
+.vela-dialog:has(.janus-symbol-dialog, .janus-indicator-dialog):not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  align-self: center;
+  max-height: none;
+  overflow: hidden;
+  border: 1px solid var(--vela-border, var(--janus-edge));
+  border-radius: var(--vela-radius-lg, 10px);
+}
+:is(.janus-sd-panel, .janus-id-panel) > [data-slot="dialog-body"] {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+:is(.janus-sd-panel, .janus-id-panel) > [data-slot="dialog-header"],
+.janus-sd-head, .janus-sd-footer, .janus-id-footer, .janus-id-actions {
+  flex: none;
+}
+.janus-symbol-dialog {
+  --janus-sd-muted: var(--janus-secondary);
+  --janus-sd-accent: var(--janus-action);
+}
+.janus-indicator-dialog {
+  --id-muted: var(--janus-secondary);
+  --id-accent: var(--janus-action);
+}
+:is(.janus-sd-search-row, .janus-id-search-bar):focus-within {
+  box-shadow: inset 0 -2px var(--janus-action);
+}
+.janus-sd-row.is-highlighted, .janus-sd-tab.is-active {
+  background: var(--janus-selected);
+}
+.janus-sd-row.is-highlighted { box-shadow: inset 3px 0 var(--janus-action); }
+.janus-sd-preview, .janus-id-nav, .janus-sd-footer, .janus-id-footer { background: var(--janus-raised); }
+.janus-sd-status-note.is-replay { color: var(--janus-warn); }
+.janus-sd-change.is-up, .janus-wl-chg.is-up { color: var(--janus-up); }
+.janus-sd-change.is-down, .janus-wl-chg.is-down,
+.janus-id-primary-btn.is-active, .janus-id-error { color: var(--janus-down); }
+.janus-id-grid, .janus-id-card-grid, .janus-sd-list-pane { min-width: 0; }
+.janus-id-card-grid { min-height: 0; }
+.janus-id-actions { border-top: 1px solid var(--janus-line); }
+.janus-id-fav-btn { color: var(--janus-secondary); }
+.janus-id-fav-btn[aria-pressed="true"] { color: var(--janus-warn); }
+
+/* Each native dock body already reserves 8px around its content. */
+.janus-side-panel {
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.janus-side-panel :is(button, input) {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  border-radius: var(--vela-radius-sm, 6px);
+  background: transparent;
+}
+.janus-side-panel button { cursor: pointer; }
+.janus-side-panel button:hover { background: var(--janus-hover); }
+.janus-side-panel :focus-visible { outline: 2px solid var(--janus-action); outline-offset: -2px; }
+.janus-side-panel .muted-note { margin: 10px 0; color: var(--janus-secondary); text-wrap: pretty; }
+.janus-side-panel :is(.section-head, .analysis-row, .drawing-actions) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.janus-side-panel .badge {
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--janus-secondary);
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.janus-watchlist-panel {
+  container: janus-wl / inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.janus-wl-head, .janus-wl-filters, .janus-wl-tag {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.janus-wl-head .janus-wl-search {
+  flex: 1;
+  padding: 0 9px;
+  height: 30px;
+  border: 1px solid var(--janus-line);
+  background: var(--janus-raised);
+}
+.janus-wl-search::placeholder { color: var(--janus-secondary); }
+.janus-wl-head .janus-wl-open { color: var(--janus-action); padding: 6px 8px; }
+.janus-wl-filters { flex-wrap: wrap; padding: 9px 0; }
+.janus-wl-filters .janus-wl-filter { color: var(--janus-secondary); padding: 4px 6px; }
+.janus-wl-filters .is-active, .janus-wl-row.is-active {
+  color: var(--janus-action);
+  background: var(--janus-selected);
+}
+.janus-wl-banner {
+  margin: 0 0 6px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  color: var(--janus-warn);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 11px;
+}
+.janus-wl-cols, .janus-wl-row {
+  display: grid;
+  grid-template-columns: 18px 20px minmax(0, 1fr) 26% 56px;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 4px;
+  text-align: right;
+  border-bottom: 1px solid var(--janus-line);
+}
+.janus-wl-cols, .janus-wl-tag { color: var(--janus-secondary); font-size: 11px; }
+.janus-wl-cols > :first-child { grid-column: span 3; text-align: left; }
+.janus-wl-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.janus-wl-row { cursor: pointer; }
+.janus-wl-row:hover { background: var(--janus-hover); }
+.janus-wl-row.is-active { box-shadow: inset 2px 0 var(--janus-action); }
+.janus-wl-row .janus-wl-fav { font-size: 16px; color: var(--janus-secondary); }
+.janus-wl-row .janus-wl-fav:is(.is-active, :hover) { color: var(--janus-warn); }
+.janus-wl-row .janus-wl-symbol { text-align: left; line-height: 1.4; }
+.janus-wl-name { font-weight: 600; }
+.janus-wl-price { color: var(--janus-fg); }
+.janus-wl-chg { font-weight: 550; }
+@container janus-wl (max-width: 266px) {
+  .janus-wl-coin { display: none; }
+  .janus-wl-row, .janus-wl-cols { grid-template-columns: 18px minmax(0, 1fr) 28% 53px; }
+  .janus-wl-cols > :first-child { grid-column: span 2; }
+  .janus-wl-filters .janus-wl-filter { padding-inline: 4px; }
+}
+
+.janus-analysis-panel, .janus-drawings-panel { padding: 6px; }
+.janus-analysis-panel .janus-ap-replay { color: var(--janus-warn); }
+.janus-ap-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.janus-ap-head .janus-ap-version { font-family: ui-monospace, monospace; }
+.janus-ap-section { padding: 12px 0; border-bottom: 1px solid var(--janus-line); }
+.janus-ap-section .badge { color: var(--janus-action); }
+.janus-ap-latest { font-weight: 550; }
+.janus-ap-recent { padding: 0; list-style: none; margin: 8px 0 0; }
+.janus-ap-recent li { display: flex; gap: 8px; padding-block: 2px; font-size: 11px; }
+.janus-ap-recent time { flex: none; color: var(--janus-secondary); }
+
+.janus-drawings-panel .count-pills { color: var(--janus-secondary); }
+.janus-drawings-panel .count-pills strong { color: var(--janus-fg); }
+.janus-drawings-panel #private-count { color: var(--janus-action); }
+.janus-drawings-panel #private-export { color: var(--janus-warn); }
+.janus-drawings-panel :is(.drawing-actions button, .janus-dp-default-private) {
+  padding: 6px 8px;
+  border: 1px solid var(--janus-line);
+}
+.janus-drawings-panel .janus-dp-default-private {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  margin-block: 10px;
+}
+.janus-dp-default-private::after {
+  content: "";
+  width: 24px;
+  height: 14px;
+  border-radius: 8px;
+  background: radial-gradient(circle at 7px 50%, currentColor 4px, transparent 5px) var(--janus-hover);
+}
+.janus-drawings-panel .janus-dp-default-private.is-active {
+  color: var(--janus-action);
+  background: var(--janus-selected);
+}
+.janus-dp-default-private.is-active::after {
+  background: radial-gradient(circle at 17px 50%, currentColor 4px, transparent 5px) var(--janus-selected);
+}
+.janus-drawings-panel .drawing-actions button { flex: 1; }
+.janus-drawings-panel .drawing-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.janus-drawings-panel .drawing-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--janus-raised);
+}
+.janus-drawings-panel .drawing-main { min-width: 0; display: grid; gap: 4px; }
+.janus-drawings-panel .drawing-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.janus-drawings-panel .drawing-meta { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.janus-drawings-panel .row-btn { width: 26px; height: 26px; display: grid; place-items: center; }
+.janus-drawings-panel .badge-owner { color: var(--janus-owner); }
+.janus-drawings-panel .badge-agent { color: var(--janus-action); }
+.janus-drawings-panel .badge-mcp { color: var(--janus-live); }
+.janus-drawings-panel .badge-private { color: var(--janus-warn); }

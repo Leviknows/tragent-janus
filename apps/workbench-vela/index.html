@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self' ws://127.0.0.1:*" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Janus · Vela 图表工作台</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23b6aeff' d='M3 3h10v12l-5 5V8H3z'/%3E%3Cpath fill='%23786de1' d='M21 21H11l5-5V4l5-1z'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <main id="chart-host" aria-label="市场图表"></main>
+    <form id="bridge" popover>
+      <strong>本机桥</strong>
+      <label>WebSocket 地址<input id="bridge-url" type="text" required placeholder="ws://127.0.0.1:端口" autocomplete="off" /></label>
+      <label>配对令牌<input id="token" type="password" required autocomplete="off" /></label>
+      <button id="connect" type="submit">连接</button>
+      <button id="disconnect" type="button" hidden>断开连接</button>
+      <p id="bridge-feedback" role="status"></p>
+    </form>
+    <form id="replay-popup" popover>
+      <strong>回放到指定时间</strong>
+      <label>截止时间（UTC）<input id="cutoff" type="datetime-local" step="1" required /></label>
+      <button type="submit">开始回放</button>
+    </form>
+    <section id="ai-panel" hidden>
+      <h2>工作台状态</h2>
+      <dl>
+        <dt>本机桥</dt><dd id="connection"></dd>
+        <dt>实时流</dt><dd id="stream-status">未连接</dd>
+        <dt>行情</dt><dd id="active-market">—</dd>
+        <dt>K 线</dt><dd id="bar-status">—</dd>
+        <dt>快照版本</dt>
+        <dd>
+          <code id="version"></code>
+          <button id="copy" aria-label="复制快照版本" title="复制完整快照版本">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 4V3H3v9h1"/></svg>
+          </button>
+        </dd>
+        <dt>后端指标</dt><dd id="active-studies"></dd>
+        <dt><label for="renderer">渲染器</label></dt>
+        <dd>
+          <select id="renderer">
+            <option value="webgl">WebGL 2</option><option value="canvas">Canvas 2D</option>
+          </select>
+        </dd>
+      </dl>
+      <div id="janus-external-panel-mount"></div>
+    </section>
+    <div id="janus-menu-popover" popover></div>
+    <div id="notice" role="status" popover="manual"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

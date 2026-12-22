@@ -24,7 +24,12 @@
     "poc:dev": "pnpm --filter @tragent-janus/poc-tradecanvas dev",
     "poc:verify": "pnpm --filter @tragent-janus/poc-tradecanvas verify",
     "workbench:dev": "pnpm --filter @tragent-janus/workbench dev",
-    "workbench:e2e": "pnpm --filter @tragent-janus/workbench e2e"
+    "workbench:e2e": "pnpm --filter @tragent-janus/workbench e2e",
+    "dev:vela": "node apps/workbench-vela/scripts/dev-preview.mjs",
+    "poc:vela:dev": "pnpm --filter @tragent-janus/poc-vela dev",
+    "poc:vela:verify": "pnpm --filter @tragent-janus/poc-vela verify",
+    "workbench:vela:dev": "pnpm --filter @tragent-janus/workbench-vela dev",
+    "workbench:vela:e2e": "pnpm --filter @tragent-janus/workbench-vela e2e"
   },
   "devDependencies": {
     "@types/node": "^22.12.0",

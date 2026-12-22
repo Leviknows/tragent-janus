@@ -1,0 +1,1018 @@
+import {
+  createTheme, DataUnavailableError, registerSidePanel, registerWidgetAttachment, sharedBarStore,
+  type BarRange, type DataProvider, type MarketSwitch, type OHLCV, type ScriptingEngine,
+  type SidebarComposition, type ThemeInput, type UiTheme, type Vela, type WidgetContext,
+} from '@luxalgo/vela';
+import type { TopbarComposition } from '@luxalgo/vela/widget';
+import { sanitizeState, VelaWorkspace, type CellSeed, type ChartCell } from '@luxalgo/vela/workspace';
+import {
+  DrawingStoreFileSchema, formatMarketId, JanusServiceError, parseMarketId, TimeframeSchema,
+  ViewportSnapshotSchema, type Bar, type BarSnapshot, type ChartAdapter, type ChartAdapterEvents,
+  type DrawingAuthor, type DrawingIR, type DrawingPatch, type EventMarkOverlay, type ExternalPanelSlotSpec,
+  type IndicatorSeries, type IndicatorSpec, type LiveBarEvent, type LiveStreamState, type MarketQuote,
+  type MarketRef, type PriceLineOverlay, type RendererMode, type ReplayState, type Timeframe,
+  type ViewportSnapshot,
+} from '@tragent-janus/protocol';
+import {
+  checkCanonicalSeries, ensureCanonicalNativesRegistered, sanitizeOverlayLabel, VelaCanonicalManager,
+} from './canonicalIndicators.js';
+import { VelaDrawingSync } from './drawingSync.js';
+import { ensureVelaZhLocale } from './locale.js';
+import { defaultResolveSymbolIcon } from './symbolIcons.js';
+
+export interface VelaSymbolInfo {
+  symbol: string;
+  description?: string;
+  exchange?: string;
+  type?: string;
+  pricePrecision?: number;
+}
+
+export interface VelaWatchlistList {
+  id: string;
+  name: string;
+  symbols: string[];
+}
+
+export interface VelaAdapterFeedBridge {
+  getBars(req: { market: MarketRef; timeframe: Timeframe; countBack: number; before?: number }): Promise<Bar[]>;
+  subscribeBars?(
+    req: { market: MarketRef; timeframe: Timeframe },
+    onBar: (bar: Bar) => void,
+    onStatus?: (state: LiveStreamState) => void,
+  ): () => void;
+  searchSymbols?(query: string): Promise<VelaSymbolInfo[]>;
+  subscribeQuotes?(symbols: readonly string[], onQuotes: (quotes: MarketQuote[]) => void): () => void;
+}
+
+export type AdapterFeedBridge = VelaAdapterFeedBridge;
+
+export const VELA_THEME_PRESETS = ['dark', 'light', 'graphite', 'midnight'] as const;
+export type VelaThemePreset = typeof VELA_THEME_PRESETS[number];
+
+export const VELA_THEME_INPUTS: Record<VelaThemePreset, ThemeInput> = {
+  dark: { base: 'dark' },
+  light: { base: 'light' },
+  graphite: {
+    base: 'dark', accent: '#93c5fd',
+    colors: { background: '#191b20', text: '#e4e7eb', grid: '#282c33', border: '#363b44' },
+  },
+  midnight: {
+    base: 'dark', accent: '#67e8f9',
+    colors: { background: '#090f20', text: '#e2e8f0', grid: '#162238', border: '#23334e' },
+  },
+};
+
+export const VELA_THEMES: Record<VelaThemePreset, UiTheme> = {
+  dark: createTheme(VELA_THEME_INPUTS.dark),
+  light: createTheme(VELA_THEME_INPUTS.light),
+  graphite: createTheme(VELA_THEME_INPUTS.graphite),
+  midnight: createTheme(VELA_THEME_INPUTS.midnight),
+};
+
+export const VELA_LAYOUTS = ['1x1', '1x2', '2x1', '2x2', '3x2', '3x3'] as const;
+export type VelaGridLayout = typeof VELA_LAYOUTS[number];
+
+export interface VelaGridSync {
+  crosshair: boolean;
+  symbol: boolean;
+  interval: boolean;
+  time: boolean;
+  drawings: boolean;
+}
+
+export interface VelaSidePanelSpec extends ExternalPanelSlotSpec {
+  icon?: string;
+  order?: number;
+  width?: number;
+  minWidth?: number;
+  maxWidth?: number;
+  resizable?: boolean;
+}
+
+export interface VelaAdapterOptions {
+  renderer?: RendererMode;
+  theme?: VelaThemePreset;
+  symbols?: readonly VelaSymbolInfo[];
+  feedBridge?: VelaAdapterFeedBridge;
+  engines?: Record<string, () => ScriptingEngine>;
+  topbar?: TopbarComposition;
+  sidebar?: boolean | SidebarComposition;
+  symbolMenuFromKey?: boolean;
+  resolveSymbolIcon?: (symbol: { ticker: string; prefix?: string; provider?: string }) => string | undefined;
+  onUserMarketSelect?: (market: MarketRef, timeframe: Timeframe) => void;
+  onChartCreated?: (chart: Vela, cellId: string) => void;
+}
+
+export function canApplyLiveBar(snapshot: BarSnapshot | null, replayActive: boolean, event: LiveBarEvent): boolean {
+  if (!snapshot || replayActive || snapshot.meta.asOfMs !== null || event.meta.asOfMs !== null) return false;
+  const { market, timeframe } = snapshot.meta;
+  return event.timeframe === timeframe && event.meta.timeframe === timeframe &&
+    formatMarketId(event.market) === formatMarketId(market) &&
+    formatMarketId(event.meta.market) === formatMarketId(market);
+}
+
+const intervals: Record<Timeframe, string> = {
+  '1m': '1', '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D',
+};
+
+export function normalizeVelaTimeframe(tf: string): Timeframe | null {
+  const value = tf.trim();
+  if (value === '1D' || value === '1440') return '1d';
+  return TimeframeSchema.options.find(t => t === value || intervals[t] === value) ?? null;
+}
+
+export function toVelaTimeframe(tf: Timeframe): string {
+  // The widget reads an "m" suffix as months. Use bare minutes for intraday minute bars.
+  return tf.endsWith('m') ? intervals[tf] : tf;
+}
+
+const layouts: Record<VelaGridLayout, string> = {
+  '1x1': '1', '1x2': '2h', '2x1': '2v', '2x2': '4', '3x2': 'g3x2', '3x3': 'g3x3',
+};
+
+export function toVelaLayout(layout: VelaGridLayout | string): string {
+  return Object.hasOwn(layouts, layout) ? layouts[layout as VelaGridLayout] : '1';
+}
+
+export function fromVelaLayout(id: string): VelaGridLayout {
+  return VELA_LAYOUTS.find(layout => layouts[layout] === id) ?? '1x1';
+}
+
+function toVelaBar({ openMs, open, high, low, close, volume }: Bar): OHLCV {
+  return { time: openMs, open, high, low, close, volume };
+}
+
+function toVelaBars(bars: readonly Bar[]): OHLCV[] {
+  return bars.map(toVelaBar);
+}
+
+const providers = ['binance', 'binance_perp', 'okx', 'okx_perp'] as const;
+const defaultTopbar: TopbarComposition = {
+  left: ['symbol', 'timeframes', 'style', 'indicators', 'undo-redo', 'actions'],
+  right: ['actions', 'panels', 'screenshot', 'fullscreen'],
+};
+const initialReplay: ReplayState = {
+  active: false, playing: false, asOfMs: null, speed: 1, snapshotVersion: null,
+};
+const copyPrefix = 'janus-public:';
+
+function marketOf(chart: Vela, symbol: string): MarketRef | null {
+  try { return parseMarketId(chart.data.canonicalSymbol(symbol) ?? symbol); }
+  catch { return null; }
+}
+
+// Vela 0.11.5 CachingDataFeed reuses a window with at least bars - 1 closed
+// rows, even for data: []. Read its seriesKey without evicting other charts.
+function cachedSeries(chart: Vela, symbol: string, timeframe: string): readonly OHLCV[] {
+  const resolved = chart.data.resolve(symbol);
+  if (!resolved) return [];
+  const session = chart.market.session;
+  const suffix = session && session !== 'regular' ? '|' + session : '';
+  return sharedBarStore.get(`${resolved.provider}|${resolved.ticker}|${timeframe}${suffix}`) ?? [];
+}
+
+function inlineMarket(chart: Vela, symbol: string, timeframe: string, data: OHLCV[]): MarketSwitch {
+  if (data.length) return { symbol, timeframe, data };
+  const cached = cachedSeries(chart, symbol, timeframe);
+  // A cold load with an explicit range skips progressive backfill.
+  const bars = Math.max(chart.market.bars ?? 320, cached.length + 2);
+  return { symbol, timeframe, data, bars, visibleRange: 'ALL' };
+}
+
+export class VelaAdapter implements ChartAdapter {
+  private readonly instanceId = crypto.randomUUID();
+  private ws?: VelaWorkspace;
+  private primary?: ChartCell;
+  private container?: HTMLElement;
+  private widgetCtx?: WidgetContext;
+  private detach?: () => void;
+  private events: ChartAdapterEvents = {};
+  private sync?: VelaDrawingSync;
+  private readonly canonical = new VelaCanonicalManager();
+  private readonly scriptingEngines = new Map<string, () => ScriptingEngine>();
+  private readonly panels = new Map<string, { register(): void; unregister(): void }>();
+  private gridLayout: VelaGridLayout = '1x1';
+  private linkDrawings = false;
+  private themePreset: VelaThemePreset;
+  private rendererMode: RendererMode;
+  private snapshot: BarSnapshot | null = null;
+  private replay = { ...initialReplay };
+  private displayed: Bar[] = [];
+  private offline = false;
+  private lines: PriceLineOverlay[] = [];
+  private marks: EventMarkOverlay[] = [];
+  private streamState?: LiveStreamState;
+  private primaryOnBar?: (bar: OHLCV) => void;
+  private readonly aliasStreams = new Set<(bar: OHLCV) => void>();
+  private programmaticSync = 0;
+  private pendingMarket = Promise.resolve();
+  private readonly cellLoads = new Map<string, Promise<void>>();
+  private readonly replayReads = new Map<string, Promise<Bar[]>>();
+
+  constructor(private readonly options: VelaAdapterOptions = {}) {
+    this.themePreset = options.theme ?? 'dark';
+    this.rendererMode = options.renderer ?? 'auto';
+  }
+
+  private matches(market: MarketRef, timeframe: Timeframe | null): boolean {
+    const meta = this.snapshot?.meta;
+    return meta?.timeframe === timeframe && formatMarketId(meta.market) === formatMarketId(market);
+  }
+
+  private buildProviders(): Record<string, () => DataProvider> {
+    const { feedBridge, symbols } = this.options;
+    const catalog = symbols?.length ? Promise.resolve(symbols) : feedBridge?.searchSymbols?.('') ?? Promise.resolve([]);
+    return Object.fromEntries(providers.map(name => {
+      const prefix = name.toUpperCase();
+      const marketFor = (ticker: string) => parseMarketId(`${prefix}:${ticker}`);
+      const entries = catalog.then(items => items.filter(info =>
+        formatMarketId(parseMarketId(info.symbol)).startsWith(prefix + ':')));
+      const make = (): DataProvider => ({
+        resolveSymbolIcon: sym => (this.options.resolveSymbolIcon ?? defaultResolveSymbolIcon)(sym),
+        listSymbols: async () => (await entries).map(info => ({
+          ticker: parseMarketId(info.symbol).symbol, description: info.description,
+          type: info.type ?? 'crypto', prefix,
+        })),
+        getSymbolInfo: async ticker => {
+          const info = (await entries).find(entry => parseMarketId(entry.symbol).symbol === ticker);
+          return {
+            ticker, prefix, session: '24x7', type: info?.type ?? 'crypto',
+            description: info?.description, exchange: info?.exchange,
+            mintick: info?.pricePrecision === undefined ? undefined : 10 ** -info.pricePrecision,
+            timeframes: { finest: '1', default: '60', list: Object.values(intervals) },
+          };
+        },
+        getBars: (ticker, tf, range) => this.readBars(marketFor(ticker), tf, range),
+        subscribe: (ticker, tf, onBar) => this.subscribe(marketFor(ticker), tf, onBar),
+      });
+      return [name, make];
+    }));
+  }
+
+  private async readBars(market: MarketRef, tf: string, range: BarRange & { before?: number }): Promise<OHLCV[]> {
+    const timeframe = normalizeVelaTimeframe(tf);
+    if (!timeframe) throw new DataUnavailableError({ reason: 'timeframe', finest: '1', default: '60' });
+    // Vela bounds history by inclusive open time. The bridge's cursor is exclusive.
+    const cursor = range.before ?? (range.to === undefined ? undefined : range.to + 1);
+    if (cursor === undefined && this.matches(market, timeframe)) return toVelaBars(this.displayed);
+    const bridge = this.options.feedBridge;
+    if (!bridge || this.offline) return [];
+    const cutoff = this.replay.asOfMs;
+    const before = cutoff === null ? cursor : Math.min(cursor ?? cutoff, cutoff);
+    if (before !== undefined && before <= 0) return [];
+    const countBack = range.limit ?? 320;
+    // The inline switch for a secondary and Vela's fallback read for data: []
+    // belong to one request. Never share a read across different replay clocks.
+    const key = cutoff !== null && cursor === undefined && range.from === undefined
+      ? `${formatMarketId(market)}|${timeframe}|${cutoff}` : undefined;
+    const ws = this.ws;
+    const request = (key && this.replayReads.get(key)) || bridge.getBars({ market, timeframe, countBack, before });
+    if (key) this.replayReads.set(key, request);
+    let bars: Bar[];
+    try { bars = await request; }
+    finally {
+      if (key && this.replayReads.get(key) === request) this.replayReads.delete(key);
+    }
+    if (ws !== this.ws || this.offline) return [];
+    // A snapshot or a rewind may have overtaken the history request.
+    if (cursor === undefined && this.matches(market, timeframe)) return toVelaBars(this.displayed);
+    const { asOfMs } = this.replay;
+    const byTime = new Map<number, OHLCV>();
+    for (const bar of bars) {
+      if ((before !== undefined && bar.openMs >= before) ||
+          (range.from !== undefined && bar.openMs < range.from) ||
+          (asOfMs !== null && bar.closeMs > asOfMs)) continue;
+      byTime.set(bar.openMs, toVelaBar(bar));
+    }
+    return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-countBack);
+  }
+
+  private subscribe(market: MarketRef, tf: string, onBar: (bar: OHLCV) => void): () => void {
+    const timeframe = normalizeVelaTimeframe(tf);
+    if (!timeframe || this.replay.active || this.offline) return () => {};
+    // Vela shares one upstream for every cell on this series. Only versioned
+    // Janus events may advance it while the primary owns the series.
+    if (this.matches(market, timeframe)) {
+      // The cache treats e.g. "60" and "1h" as distinct upstreams. A
+      // secondary on the other spelling must not displace the primary.
+      if (tf !== toVelaTimeframe(timeframe)) {
+        this.aliasStreams.add(onBar);
+        return () => { this.aliasStreams.delete(onBar); };
+      }
+      this.primaryOnBar = onBar;
+      return () => { if (this.primaryOnBar === onBar) this.primaryOnBar = undefined; };
+    }
+    const primary = this.primary?.chart;
+    const current = primary?.market;
+    if (primary && current?.symbol && current.timeframe === tf) {
+      const selected = marketOf(primary, current.symbol);
+      if (selected && formatMarketId(selected) === formatMarketId(market)) return () => {};
+    }
+    let stopped = false;
+    const stop = this.options.feedBridge?.subscribeBars?.({ market, timeframe }, bar => {
+      if (!stopped && !this.replay.active && !this.offline && !this.matches(market, timeframe)) {
+        onBar(toVelaBar(bar));
+      }
+    });
+    return () => { stopped = true; stop?.(); };
+  }
+
+  private buildEngineFactories(): Record<string, () => ScriptingEngine> {
+    return { ...this.options.engines, ...Object.fromEntries(this.scriptingEngines) };
+  }
+
+  registerScriptingEngine(language: string, factory: () => ScriptingEngine): void {
+    this.scriptingEngines.set(language, factory);
+    for (const cell of this.ws?.cells() ?? []) cell.chart.registerEngine(language, factory());
+  }
+
+  async mount(container: unknown, events: ChartAdapterEvents = {}): Promise<void> {
+    if (this.ws) throw new Error('Chart already mounted');
+    const host = typeof container === 'string' ? document.querySelector<HTMLElement>(container) : container;
+    if (!host) throw new Error('Vela mount container unavailable');
+    this.container = host as HTMLElement;
+    this.events = events;
+    try {
+      await this.createWorkspace(this.container);
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
+  }
+
+  private async createWorkspace(
+    container: HTMLElement, cells?: Record<string, CellSeed>, sync?: VelaGridSync, primaryId?: string,
+  ) {
+    ensureVelaZhLocale();
+    ensureCanonicalNativesRegistered();
+    this.detach = registerWidgetAttachment({
+      id: 'janus.adapter.' + this.instanceId,
+      mount: ctx => {
+        if (ctx.host.parentElement !== container || this.widgetCtx) return () => {};
+        this.widgetCtx = ctx;
+        return () => { if (this.widgetCtx === ctx) this.widgetCtx = undefined; };
+      },
+    });
+    const engines = this.buildEngineFactories();
+    const ws = this.ws = new VelaWorkspace(container, {
+      layout: toVelaLayout(this.gridLayout), cells,
+      symbol: this.options.symbols?.[0]?.symbol ?? 'BINANCE:BTCUSDT',
+      timeframe: '1h', timeframes: TimeframeSchema.options.map(toVelaTimeframe), bars: 320,
+      live: Boolean(this.options.feedBridge), volume: false, animations: false, persist: false,
+      locale: 'zh-CN', theme: VELA_THEMES[this.themePreset],
+      nativeBackend: this.rendererMode === 'auto' ? 'auto' : this.rendererMode === 'canvas' ? 'canvas2d' : 'webgl2',
+      // Keep the primary chart alive when moving between eight or fewer cells and nine.
+      maxWebglCells: 9,
+      providers: this.buildProviders(), engines, topbar: this.options.topbar ?? defaultTopbar,
+      ...(this.options.sidebar !== undefined ? { sidebar: this.options.sidebar } : {}),
+      symbolMenuFromKey: this.options.symbolMenuFromKey ?? true,
+      sync: {
+        crosshair: sync?.crosshair ?? true, symbol: sync?.symbol, timeframe: sync?.interval,
+        viewport: sync?.time, drawings: false,
+      },
+    });
+    this.reflectTheme();
+    this.guardDrawingSync(ws);
+    // ws.chart follows focus. Snapshot ownership stays with the original cell.
+    if (primaryId && ws.cell(primaryId)) ws.setActiveCell(primaryId);
+    this.primary = ws.active;
+    const chart = this.primary.chart;
+    this.sync = new VelaDrawingSync(chart, () => this.replay.asOfMs, items => {
+      if (this.linkDrawings) this.projectLinkedDrawings();
+      this.events.onDrawingChange?.(items);
+    });
+    chart.on('market:changed', ({ symbol, timeframe }) => {
+      const market = marketOf(chart, symbol);
+      const tf = normalizeVelaTimeframe(timeframe);
+      if (market && tf && !this.programmaticSync && !this.matches(market, tf)) {
+        this.options.onUserMarketSelect?.(market, tf);
+      }
+      if (this.linkDrawings) this.projectLinkedDrawings();
+    });
+    chart.on('viewport:changed', ({ from, to }) => {
+      this.events.onViewportChange?.({ visibleFromMs: from, visibleToMs: to });
+    });
+    chart.on('theme:changed', theme => {
+      const preset = VELA_THEME_PRESETS.find(key => VELA_THEMES[key].chart.background === theme.background);
+      if (preset) {
+        this.themePreset = preset;
+        this.reflectTheme();
+      }
+    });
+
+    const wire = (cell: ChartCell) => {
+      const chart = cell.chart;
+      for (const [language, factory] of this.scriptingEngines) {
+        if (engines[language] !== factory) chart.registerEngine(language, factory());
+      }
+      // A symbol pick from Vela normally goes straight through its warmed
+      // feed. Supersede that load before it paints any cached future rows.
+      chart.on('load:start', () => {
+        if (!this.replay.active && !this.offline) return;
+        queueMicrotask(() => {
+          if (this.ws !== ws || ws.cell(cell.id) !== cell || this.cellLoads.has(cell.id)) return;
+          if (this.primary === cell && this.programmaticSync) return;
+          if (this.replay.active || this.offline) this.refreshCell(cell);
+        });
+      });
+      if (cell !== this.primary) {
+        chart.on('market:changed', () => {
+          if (this.linkDrawings) this.projectLinkedDrawings();
+        });
+        if (this.snapshot) this.refreshCell(cell, !this.useInlineData);
+      }
+      this.options.onChartCreated?.(chart, cell.id);
+    };
+    ws.on('cell:created', ({ id }) => {
+      const cell = ws.cell(id);
+      if (cell) wire(cell);
+      if (this.linkDrawings) this.projectLinkedDrawings();
+    });
+    ws.on('cell:destroyed', ({ id }) => this.cellLoads.delete(id));
+    ws.on('layout:changed', ({ layout }) => {
+      this.gridLayout = fromVelaLayout(layout);
+      this.projectLinkedDrawings();
+    });
+    for (const cell of ws.cells()) wire(cell);
+    for (const panel of this.panels.values()) panel.register();
+    if (this.panels.size) ws.refreshActions();
+    await ws.chart.ready();
+  }
+
+  private guardDrawingSync(ws: VelaWorkspace): void {
+    // The toolbar calls this instance's sync.set directly. state:changed is
+    // debounced by 500 ms, too late to stop native copies and drag previews.
+    const nativeSet = ws.sync.set;
+    ws.sync.set = (kind, setting) => {
+      if (kind !== 'drawings') return nativeSet(kind, setting);
+      nativeSet('drawings', false);
+      if (setting) {
+        // With the native switch always off, each toolbar click requests "on".
+        this.linkDrawings = !this.linkDrawings;
+        this.projectLinkedDrawings();
+      }
+    };
+    // applyState is the one other public entry point. It bypasses sync.set
+    // and rehydrates drawings synchronously, so filter the link before restore.
+    const applyState = ws.applyState;
+    ws.applyState = state => {
+      const doc = sanitizeState(state);
+      if (!doc) return;
+      if (doc.sync) doc.sync.drawings = false;
+      applyState.call(ws, doc);
+    };
+    ws.sync.set('drawings', false);
+  }
+
+  getWorkspace(): VelaWorkspace {
+    if (!this.ws) throw new Error('Chart not mounted');
+    return this.ws;
+  }
+
+  getWidgetContext(): WidgetContext | undefined { return this.widgetCtx; }
+
+  getChart(): Vela {
+    if (!this.primary) throw new Error('Chart not mounted');
+    return this.primary.chart;
+  }
+
+  private get drawings(): VelaDrawingSync {
+    if (!this.sync) throw new Error('Chart not mounted');
+    return this.sync;
+  }
+
+  private get meta() {
+    if (!this.snapshot) throw new JanusServiceError('SNAPSHOT_NOT_FOUND', 'No active snapshot', 404);
+    return this.snapshot.meta;
+  }
+
+  private get useInlineData(): boolean {
+    return this.replay.active || this.offline || !this.options.feedBridge;
+  }
+
+  getCurrentSnapshot(): BarSnapshot | null { return this.snapshot; }
+  getDisplayedBars(): Bar[] { return [...this.displayed]; }
+  setStreamConnectionState(state: LiveStreamState): void { this.streamState = state; }
+  getStreamConnectionState(): LiveStreamState | undefined { return this.streamState; }
+
+  async whenReady(): Promise<void> {
+    await this.getChart().ready();
+    await this.pendingMarket;
+    await Promise.all(this.cellLoads.values());
+  }
+
+  setSnapshot(snapshot: BarSnapshot, replay?: ReplayState, offline = false): void {
+    const { market, timeframe, asOfMs, snapshotVersion } = snapshot.meta;
+    const prev = this.snapshot?.meta;
+    const changed = !this.matches(market, timeframe);
+    const clockChanged = asOfMs !== this.replay.asOfMs || this.offline !== offline;
+    if (prev && prev.snapshotVersion !== snapshotVersion) this.setCanonicalIndicators([]);
+    this.snapshot = snapshot;
+    this.offline = offline;
+    this.replay = {
+      active: asOfMs !== null, asOfMs, snapshotVersion,
+      playing: replay?.playing ?? false, speed: replay?.speed ?? 1,
+    };
+    this.project(clockChanged || changed || this.useInlineData);
+    if (changed) this.events.onMarketChange?.(market, timeframe);
+    this.events.onReplayChange?.(this.getReplayState());
+  }
+
+  private setPrimaryMarket(next: MarketSwitch): void {
+    const ws = this.getWorkspace();
+    const chart = this.getChart();
+    if (next.data !== undefined) this.primaryOnBar = undefined;
+    this.programmaticSync++;
+    // The event lands asynchronously, even for inline data. Superseded calls
+    // also settle, and must not release a later workspace's guard.
+    this.pendingMarket = chart.setMarket(next).finally(() => {
+      if (this.ws === ws) this.programmaticSync--;
+    });
+    // The adapter setters are synchronous. Retain the rejection for whenReady()
+    // and report it even when the host does not await the optional barrier.
+    void this.pendingMarket.catch(error => console.error('Vela market switch failed', error));
+  }
+
+  private liveMarket(chart: Vela, symbol: string, timeframe: string): MarketSwitch {
+    const bars = Math.max(1, this.displayed.length);
+    const request = { symbol, timeframe, force: true, bars };
+    const cached = cachedSeries(chart, symbol, timeframe);
+    if (!cached.length || cached.length < bars - 1) return request;
+
+    // A warm merge must neither fill snapshot gaps nor reuse a superseded
+    // last bar. Vela merges all but the provider's final (forming) row.
+    const first = this.displayed[0]?.openMs ?? 0;
+    const closed = new Set(this.displayed.slice(0, -1).map(b => b.openMs));
+    if (cached.some(b => b.time >= first && !closed.has(b.time))) {
+      return { ...request, bars: cached.length + 2, visibleRange: 'ALL' };
+    }
+    return request;
+  }
+
+  private project(refreshSecondary: boolean): void {
+    const { market, timeframe } = this.meta;
+    const { asOfMs } = this.replay;
+    const bars = this.snapshot!.bars;
+    this.displayed = asOfMs === null ? [...bars] : bars.filter(b => b.closeMs <= asOfMs);
+    const symbol = formatMarketId(market);
+    const tf = toVelaTimeframe(timeframe);
+    const chart = this.getChart();
+    this.setPrimaryMarket(this.useInlineData
+      ? inlineMarket(chart, symbol, tf, toVelaBars(this.displayed))
+      : this.liveMarket(chart, symbol, tf));
+    this.drawings.project();
+    this.projectMarks();
+    this.canonical.setPriceLines(chart, this.lines);
+    this.projectLinkedDrawings();
+    for (const cell of this.getWorkspace().cells()) {
+      if (cell !== this.primary) this.refreshCell(cell, !refreshSecondary);
+    }
+  }
+
+  private refreshCell(cell: ChartCell, matchingOnly = false): void {
+    const chart = cell.chart;
+    const { symbol = cell.symbol, timeframe = cell.timeframe, bars = 320 } = chart.market;
+    const request = { symbol, timeframe };
+    const market = marketOf(chart, symbol);
+    const tf = normalizeVelaTimeframe(timeframe);
+    const matching = market && this.matches(market, tf);
+    if (matchingOnly && !matching) return;
+    const load = async () => {
+      if (!this.useInlineData) {
+        return chart.setMarket(matching ? this.liveMarket(chart, symbol, timeframe) : { ...request, bars, force: true });
+      }
+      if (matching) {
+        return chart.setMarket(inlineMarket(chart, symbol, timeframe, toVelaBars(this.displayed)));
+      }
+      // Blank the old live series immediately, while the bounded read is in flight.
+      const blank = chart.setMarket(inlineMarket(chart, symbol, timeframe, []));
+      if (!market || !tf || this.offline || !this.options.feedBridge) return blank;
+      const data = await this.readBars(market, timeframe, { limit: bars });
+      if (this.cellLoads.get(cell.id) !== pending || this.ws?.cell(cell.id) !== cell ||
+          chart.market.symbol !== symbol || chart.market.timeframe !== timeframe) return;
+      if (!data.length) return blank;
+      await chart.setMarket({ ...request, bars, data });
+    };
+    const pending: Promise<void> = load();
+    this.trackCellLoad(cell, pending);
+  }
+
+  private trackCellLoad(cell: ChartCell, pending: Promise<void>): void {
+    this.cellLoads.set(cell.id, pending);
+    const done = () => {
+      if (this.cellLoads.get(cell.id) === pending) this.cellLoads.delete(cell.id);
+    };
+    void pending.then(done, error => {
+      done();
+      console.error('Vela cell load failed', error);
+    });
+  }
+
+  refreshFeeds(): void {
+    if (this.snapshot) return this.project(true);
+    const { symbol, timeframe } = this.getChart().market;
+    this.setPrimaryMarket({ symbol, timeframe, force: true });
+    for (const cell of this.getWorkspace().cells()) {
+      if (cell !== this.primary) this.refreshCell(cell);
+    }
+  }
+
+  applyLiveBar(event: LiveBarEvent): boolean {
+    if (!canApplyLiveBar(this.snapshot, this.replay.active, event)) return false;
+    const { bar, meta, indicators } = event;
+    const last = this.displayed.at(-1);
+    if (last && bar.openMs < last.openMs) return false;
+    if (indicators) checkCanonicalSeries(indicators, meta.snapshotVersion);
+    const bars = [...this.displayed];
+    if (last?.openMs === bar.openMs) bars[bars.length - 1] = bar;
+    else bars.push(bar);
+    const trimmed = meta.barCount > 0 && bars.length > meta.barCount;
+    this.displayed = trimmed ? bars.slice(-meta.barCount) : bars;
+    this.snapshot = { meta, bars: [...this.displayed] };
+    this.replay.snapshotVersion = meta.snapshotVersion;
+    if (!trimmed && this.primaryOnBar && !this.getChart().market.offline) {
+      this.primaryOnBar(toVelaBar(bar));
+      for (const onBar of this.aliasStreams) onBar(toVelaBar(bar));
+    } else {
+      this.setPrimaryMarket({
+        symbol: formatMarketId(meta.market), timeframe: toVelaTimeframe(meta.timeframe),
+        data: toVelaBars(this.displayed), visibleRange: this.getChart().getVisibleRange() ?? undefined,
+      });
+      // A matching secondary can keep the old shared upstream alive after
+      // the primary has switched to inline data. Advance both in lockstep.
+      for (const cell of this.getWorkspace().cells()) {
+        if (cell === this.primary) continue;
+        const { symbol, timeframe } = cell.chart.market;
+        const market = symbol && marketOf(cell.chart, symbol);
+        if (market && timeframe && this.matches(market, normalizeVelaTimeframe(timeframe))) {
+          this.trackCellLoad(cell, cell.chart.setMarket({
+            symbol, timeframe, data: toVelaBars(this.displayed),
+            visibleRange: cell.chart.getVisibleRange() ?? undefined,
+          }));
+        }
+      }
+    }
+    if (indicators) this.setCanonicalIndicators(indicators);
+    else if (this.getActiveIndicators().length) this.setCanonicalIndicators([]);
+    return true;
+  }
+
+  replayTo(asOfMs: number): void {
+    if (!Number.isSafeInteger(asOfMs) || asOfMs < 0) {
+      throw new JanusServiceError('INVALID_PARAMS', 'Invalid replay cutoff', 400);
+    }
+    this.replay = { ...this.replay, active: true, asOfMs, playing: false };
+    this.project(true);
+    this.events.onReplayChange?.(this.getReplayState());
+  }
+
+  exitReplay(): void {
+    this.replay = { ...this.replay, active: false, asOfMs: null, playing: false };
+    this.project(true);
+    this.events.onReplayChange?.(this.getReplayState());
+  }
+
+  getReplayState(): ReplayState { return { ...this.replay }; }
+
+  setCanonicalIndicators(series: readonly IndicatorSeries[]): void {
+    checkCanonicalSeries(series, this.meta.snapshotVersion);
+    this.canonical.replace(this.getChart(), series, this.meta.gaps);
+  }
+
+  getActiveIndicators(): IndicatorSpec[] {
+    return this.canonical.active(this.getChart()).map(item => item.spec);
+  }
+
+  getDrawings(): DrawingIR[] { return this.drawings.store.visibleForReplay(this.replay.asOfMs); }
+  setDrawings(items: readonly DrawingIR[]): void { this.drawings.replace(items); }
+  addDrawing(item: DrawingIR, caller: DrawingAuthor = 'owner'): string {
+    return this.drawings.add(item, caller);
+  }
+  updateDrawing(id: string, patch: DrawingPatch): boolean {
+    return this.updateDrawingAs(id, patch, 'owner');
+  }
+  updateDrawingAs(id: string, patch: DrawingPatch, caller: DrawingAuthor): boolean {
+    return this.drawings.update(id, patch, caller);
+  }
+  removeDrawing(id: string): boolean { return this.removeDrawingAs(id, 'owner'); }
+  removeDrawingAs(id: string, caller: DrawingAuthor): boolean {
+    return this.drawings.remove(id, caller);
+  }
+  setDefaultOwnerPrivate(value: boolean): void { this.drawings.ownerPrivate = value; }
+  getDefaultOwnerPrivate(): boolean { return this.drawings.ownerPrivate; }
+
+  undo(): boolean {
+    const { drawings } = this.getChart();
+    if (!drawings.canUndo()) return false;
+    drawings.undo();
+    return true;
+  }
+
+  redo(): boolean {
+    const { drawings } = this.getChart();
+    if (!drawings.canRedo()) return false;
+    drawings.redo();
+    return true;
+  }
+
+  exportDrawingStore(): string {
+    return this.drawings.store.serialize(this.meta.market, this.meta.timeframe);
+  }
+
+  importDrawingStore(json: string): void {
+    const file = DrawingStoreFileSchema.parse(JSON.parse(json));
+    if (formatMarketId(file.market) !== formatMarketId(this.meta.market) || file.timeframe !== this.meta.timeframe) {
+      throw new JanusServiceError('INVALID_PARAMS', 'Drawing file belongs to a different market or interval', 400);
+    }
+    this.setDrawings(file.drawings);
+  }
+
+  setPriceLines(lines: readonly PriceLineOverlay[]): void {
+    this.lines = [...lines];
+    this.canonical.setPriceLines(this.getChart(), this.lines);
+  }
+
+  getPriceLines(): PriceLineOverlay[] { return [...this.lines]; }
+
+  setMarks(marks: readonly EventMarkOverlay[]): void {
+    this.marks = [...marks];
+    this.projectMarks();
+  }
+
+  getMarks(): EventMarkOverlay[] { return [...this.marks]; }
+
+  getDisplayedMarks(): EventMarkOverlay[] {
+    const { asOfMs } = this.replay;
+    return this.marks.filter(mark => asOfMs === null || mark.timeMs <= asOfMs);
+  }
+
+  private projectMarks(): void {
+    const { marks } = this.getChart();
+    const visible = this.getDisplayedMarks();
+    for (const group of new Set(visible.map(item => item.group))) {
+      marks.defineGroup({ id: group, label: sanitizeOverlayLabel(group) });
+    }
+    marks.set(visible.map(mark => ({
+      id: mark.id, time: mark.timeMs, group: mark.group, title: sanitizeOverlayLabel(mark.title),
+      glyph: { color: mark.color ?? '#3b82f6', letter: sanitizeOverlayLabel(mark.label).slice(0, 2) },
+      content: { text: sanitizeOverlayLabel(mark.title) },
+    })));
+  }
+
+  getGridLayout(): VelaGridLayout { return this.gridLayout; }
+
+  setGridLayout(layout: VelaGridLayout): void {
+    const ws = this.getWorkspace();
+    // Pooled cells retain their documents. Never park a copy its owner might revoke.
+    this.projectLinkedDrawings(false);
+    if (this.primary) ws.setActiveCell(this.primary.id);
+    ws.setLayout(toVelaLayout(layout));
+    this.gridLayout = fromVelaLayout(ws.layout.id);
+    this.projectLinkedDrawings();
+  }
+
+  getGridSync(): VelaGridSync {
+    const { sync } = this.getWorkspace();
+    return {
+      crosshair: Boolean(sync.get('crosshair')), symbol: Boolean(sync.get('symbol')),
+      interval: Boolean(sync.get('timeframe')), time: Boolean(sync.get('viewport')),
+      drawings: this.linkDrawings,
+    };
+  }
+
+  setGridSync(patch: Partial<VelaGridSync>): void {
+    const { sync } = this.getWorkspace();
+    sync.set('drawings', false);
+    this.linkDrawings = patch.drawings ?? this.linkDrawings;
+    if (patch.crosshair !== undefined) sync.set('crosshair', patch.crosshair);
+    if (patch.symbol !== undefined) sync.set('symbol', patch.symbol);
+    if (patch.interval !== undefined) sync.set('timeframe', patch.interval);
+    if (patch.time !== undefined) sync.set('viewport', patch.time);
+    this.projectLinkedDrawings();
+  }
+
+  private projectLinkedDrawings(enabled = this.linkDrawings): void {
+    if (!this.ws || !this.primary || !this.sync) return;
+    const primary = this.primary.chart;
+    const market = marketOf(primary, primary.market.symbol ?? '');
+    const symbol = market && formatMarketId(market);
+    const shared = enabled && this.snapshot && symbol === formatMarketId(this.snapshot.meta.market)
+      ? this.sync.publicSerializedDrawings() : [];
+    for (const cell of this.ws.cells()) {
+      if (cell === this.primary) continue;
+      const chart = cell.chart;
+      const doc = chart.drawings.toJSON();
+      const local = doc.drawings.filter(item => !item.id.startsWith(copyPrefix));
+      const other = marketOf(chart, chart.market.symbol ?? '');
+      const copies = other && formatMarketId(other) === symbol ? shared : [];
+      if (copies.length || local.length !== doc.drawings.length) {
+        chart.drawings.fromJSON({
+          ...doc, drawings: [...local, ...copies.map(item => ({
+            ...structuredClone(item), id: copyPrefix + item.id, locked: true,
+          }))],
+        });
+      }
+    }
+  }
+
+  getThemePreset(): VelaThemePreset { return this.themePreset; }
+
+  setThemePreset(preset: VelaThemePreset): void {
+    this.themePreset = preset;
+    this.ws?.setTheme(VELA_THEMES[preset]);
+    this.reflectTheme();
+  }
+
+  private reflectTheme(): void {
+    if (this.container) this.container.ownerDocument.documentElement.dataset.janusTheme =
+      this.themePreset === 'light' ? 'light' : 'dark';
+  }
+
+  getViewportSnapshot(): ViewportSnapshot {
+    const { market, timeframe, snapshotVersion } = this.meta;
+    const chart = this.getChart();
+    const range = chart.getVisibleRange();
+    const visibleFromMs = range?.from ?? this.displayed[0]?.openMs ?? 0;
+    const visibleToMs = range?.to ?? this.displayed.at(-1)?.openMs ?? 0;
+    const visible = this.displayed.filter(b => b.openMs >= visibleFromMs && b.openMs <= visibleToMs);
+    const times = new Set(this.displayed.map(b => b.openMs));
+    return ViewportSnapshotSchema.parse({
+      market, timeframe, snapshotVersion, replay: this.getReplayState(), visibleFromMs, visibleToMs,
+      priceMin: visible.length ? Math.min(...visible.map(b => b.low)) : 0,
+      priceMax: visible.length ? Math.max(...visible.map(b => b.high)) : 0,
+      indicators: this.canonical.active(chart).map(series => ({
+        ...series, points: series.points.filter(point => times.has(point.openMs)),
+      })),
+      drawings: this.drawings.store.visibleForAgent(this.replay.asOfMs),
+    });
+  }
+
+  // The data canvas is the only plot layer accepting pointer input. Its context
+  // also reflects a WebGL-to-Canvas fallback selected by the native renderer.
+  private dataCanvas(): HTMLCanvasElement | undefined {
+    return [...(this.primary?.host.querySelectorAll<HTMLCanvasElement>('canvas[dir="ltr"]') ?? [])]
+      .find(canvas => canvas.style.pointerEvents !== 'none');
+  }
+
+  async captureImage(format: 'png' | 'webp' = 'png', pixelRatio = 2, publicOnly = false): Promise<string> {
+    await this.whenReady();
+    const capture = () => this.getChart().renderer.screenshotCanvas();
+    const canvas = publicOnly ? this.drawings.publicCapture(capture) : capture();
+    if (!canvas) throw new Error('Vela screenshot unavailable: screenshotCanvas() returned null');
+    const width = this.dataCanvas()?.getBoundingClientRect().width ?? 0;
+    const effectiveDpr = width > 0 ? canvas.width / width : 1;
+    if (effectiveDpr > 0 && Math.abs(effectiveDpr - pixelRatio) > 0.05) {
+      const out = canvas.ownerDocument.createElement('canvas');
+      const scale = pixelRatio / effectiveDpr;
+      out.width = Math.max(1, Math.round(canvas.width * scale));
+      out.height = Math.max(1, Math.round(canvas.height * scale));
+      const ctx = out.getContext('2d');
+      if (!ctx) throw new Error('Vela screenshot scaling unavailable');
+      ctx.drawImage(canvas, 0, 0, out.width, out.height);
+      return out.toDataURL('image/' + format);
+    }
+    return canvas.toDataURL('image/' + format);
+  }
+
+  mountExternalPanel(spec: ExternalPanelSlotSpec): () => void {
+    return this.mountSidePanel(spec);
+  }
+
+  mountSidePanel(spec: VelaSidePanelSpec): () => void {
+    const ws = this.getWorkspace();
+    const element = spec.element;
+    if (!(element instanceof HTMLElement)) throw new TypeError('Expected an HTML panel element');
+    const { id } = spec;
+    const panel = {
+      register: () => {
+        panel.unregister = registerSidePanel({
+          id, title: spec.label, icon: spec.icon ?? 'style-line',
+          ...(spec.order !== undefined ? { order: spec.order } : {}),
+          ...(spec.width !== undefined ? { width: spec.width } : {}),
+          ...(spec.minWidth !== undefined ? { minWidth: spec.minWidth } : {}),
+          ...(spec.maxWidth !== undefined ? { maxWidth: spec.maxWidth } : {}),
+          ...(spec.resizable !== undefined ? { resizable: spec.resizable } : {}),
+          mount: (ctx, body) => {
+            if (ctx.host !== this.ws?.root) return;
+            body.appendChild(element);
+            let shown = false;
+            const off = ctx.panels.onDidChange(() => {
+              const open = ctx.panels.openId() === id;
+              if (shown === open) return;
+              shown = open;
+              if (shown) spec.onShow?.();
+              else spec.onHide?.();
+            });
+            return {
+              destroy: () => {
+                off();
+                if (element.parentElement === body) element.remove();
+                if (shown) spec.onHide?.();
+              },
+            };
+          },
+        });
+      },
+      unregister: () => {},
+    };
+    this.panels.get(id)?.unregister();
+    this.panels.set(id, panel);
+    panel.register();
+    ws.refreshActions();
+    return () => {
+      if (this.panels.get(id) !== panel) return;
+      this.panels.delete(id);
+      panel.unregister();
+      this.ws?.refreshActions();
+    };
+  }
+
+  openExternalPanel(id: string, open = true): void { this.widgetCtx?.togglePanel(id, open); }
+
+  getRendererMode(): 'canvas' | 'webgl' {
+    const canvas = this.dataCanvas();
+    if (canvas) return canvas.getContext('webgl2') ? 'webgl' : 'canvas';
+    return this.rendererMode === 'webgl' ? 'webgl' : 'canvas';
+  }
+
+  async setRendererMode(mode: RendererMode): Promise<'canvas' | 'webgl'> {
+    const ws = this.ws;
+    if (this.rendererMode === mode) return this.getRendererMode();
+    this.rendererMode = mode;
+    if (!ws || !this.container) return this.getRendererMode();
+    const sync = this.getGridSync();
+    const studies = this.canonical.active(this.getChart());
+    const drawings = [...this.drawings.store.masterDrawings.values()];
+    const ownerPrivate = this.drawings.ownerPrivate;
+    const open = this.widgetCtx?.panels.openId();
+    const active = ws.active.id;
+    const primaryId = this.primary?.id;
+    this.projectLinkedDrawings(false);
+    const seeds: Record<string, CellSeed> = {};
+    const local = new Map<string, ReturnType<Vela['drawings']['toJSON']>>();
+    for (const cell of ws.cells()) {
+      const { symbol, timeframe, bars } = cell.chart.market;
+      const seed: CellSeed = { symbol, timeframe, bars, priceStyle: cell.priceStyle };
+      if (cell !== this.primary) local.set(cell.id, cell.chart.drawings.toJSON());
+      else if (this.snapshot && this.useInlineData) seed.data = toVelaBars(this.displayed);
+      seeds[cell.id] = seed;
+    }
+    this.releaseWorkspace();
+    await this.createWorkspace(this.container, seeds, sync, primaryId);
+    const next = this.getWorkspace();
+    for (const [id, doc] of local) next.cell(id)?.chart.drawings.fromJSON(doc);
+    this.drawings.ownerPrivate = ownerPrivate;
+    this.drawings.store.replace(drawings);
+    if (this.snapshot) {
+      this.project(true);
+      this.setCanonicalIndicators(studies);
+    } else {
+      this.drawings.project();
+      this.projectMarks();
+      this.canonical.setPriceLines(this.getChart(), this.lines);
+    }
+    next.setActiveCell(active);
+    if (open) this.openExternalPanel(open);
+    await this.whenReady();
+    return this.getRendererMode();
+  }
+
+  private releaseWorkspace(): void {
+    this.sync?.dispose();
+    this.sync = undefined;
+    this.canonical.clear();
+    this.detach?.();
+    this.detach = undefined;
+    for (const panel of this.panels.values()) panel.unregister();
+    this.ws?.destroy();
+    this.ws = undefined;
+    this.widgetCtx = undefined;
+    this.primary = undefined;
+    this.primaryOnBar = undefined;
+    this.aliasStreams.clear();
+    this.programmaticSync = 0;
+    this.pendingMarket = Promise.resolve();
+    this.cellLoads.clear();
+    this.replayReads.clear();
+  }
+
+  destroy(): void {
+    this.releaseWorkspace();
+    this.container = undefined;
+    this.panels.clear();
+    this.scriptingEngines.clear();
+    this.events = {};
+    this.snapshot = null;
+    this.displayed = [];
+    this.offline = false;
+    this.streamState = undefined;
+    this.replay = { ...initialReplay };
+    this.lines = [];
+    this.marks = [];
+    this.linkDrawings = false;
+    this.gridLayout = '1x1';
+    this.themePreset = this.options.theme ?? 'dark';
+    this.rendererMode = this.options.renderer ?? 'auto';
+  }
+}

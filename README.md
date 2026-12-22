@@ -36,6 +36,14 @@ pnpm dev
 
 `pnpm dev` starts `market-core`, the `127.0.0.1` loopback bridge, and Vite on `http://127.0.0.1:5179`, printing a pre-paired `PREVIEW_URL` with live Binance/OKX streaming, canonical `J·VEGAS` + `J·RSI 14`, watchlist, 7 UI presets, and SMC/pattern analysis.
 
+For the sibling **Vela Edition** (`@luxalgo/vela`, Apache-2.0, WebGL2 engine, native right icon sidebar, dual-pane symbol search, and unified three-column indicator library):
+
+```bash
+pnpm dev:vela
+```
+
+`pnpm dev:vela` runs on `http://127.0.0.1:5181` against the same `market-core` and loopback bridge.
+
 ### 2. Connect an AI Agent over stdio MCP
 
 Run the chart shell in one terminal (`pnpm workbench:dev` on `http://127.0.0.1:5179`), and configure your MCP client to launch `tragent-janus-mcp --bridge --bridge-port 47123`. The CLI prints `Janus bridge ...`, `Pairing token: ...`, and a ready-to-open `Workbench URL: http://127.0.0.1:5179/?bridgeUrl=...&token=...` on `stderr` (never polluting stdio `stdout`).
@@ -106,8 +114,11 @@ args = [
 | `packages/market-core` | Headless Binance/OKX REST + ref-counted WS streaming, rate-limit guard, canonical indicators, 5 `@tradecanvas/core` analyzers, 31-symbol catalog |
 | `packages/mcp-server` | Standard stdio MCP server (14 tools) + `127.0.0.1` loopback HTTP/WS bridge & stream relay |
 | `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` `ChartWidgetGrid` implementation of `ChartAdapter` |
+| `packages/adapter-vela` | Sibling `@luxalgo/vela` (Apache-2.0) `VelaWorkspace` implementation of `ChartAdapter` with `NOTICE`, 100% `zh-CN` overlay, local SVG symbol icons, and optional `ScriptingEngine` hook (zero AGPL `vela-pinets`) |
 | `apps/workbench` | Single native TradeCanvas toolbar shell with CSP loopback lock, watchlist, 7 UI presets, and `#janus-external-panel-mount` |
+| `apps/workbench-vela` | Sibling Vela shell (`5181`) with CSP loopback lock, native right icon sidebar, dual-pane symbol search, three-column `'indicators'` slot override library, and `#janus-external-panel-mount` |
 | `apps/poc-tradecanvas` | Automated 4-gate TradeCanvas PoC harness |
+| `apps/poc-vela` | Automated 4-gate Vela PoC harness |
 
 ## External Host Integration Slots
 
@@ -121,9 +132,10 @@ args = [
 ```bash
 pnpm build          # Compile all packages and Vite apps
 pnpm typecheck      # Strict TypeScript checks across the monorepo
-pnpm test           # 233+ unit & integration tests (Vitest)
-pnpm workbench:e2e  # 16-assertion real Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
-pnpm mcp:bridge     # Start standalone MCP stdio + loopback bridge on port 47123
+pnpm test                # 307 unit & integration tests (Vitest)
+pnpm workbench:e2e       # 16-assertion TradeCanvas real Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
+pnpm workbench:vela:e2e  # 21-assertion Vela real Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
+pnpm mcp:bridge          # Start standalone MCP stdio + loopback bridge on port 47123
 ```
 
 ## Documentation
@@ -135,6 +147,7 @@ pnpm mcp:bridge     # Start standalone MCP stdio + loopback bridge on port 47123
 ## Acknowledgments
 
 - **[TradeCanvas](https://github.com/bonguynvan/tradecanvas)** (`@tradecanvas/chart` and `@tradecanvas/core`, MIT License) — default charting engine, native toolbar/drawing SVG icons, and pure headless candlestick pattern & SMC detectors.
+- **[Vela](https://github.com/LuxAlgo/Vela)** (`@luxalgo/vela`, Apache-2.0 License) — optional sibling WebGL2 charting engine and workspace chrome (attribution preserved in-chart and in [`packages/adapter-vela/NOTICE`](./packages/adapter-vela/NOTICE); no AGPL `@luxalgo/vela-pinets` bundled).
 - **[Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk)** (`@modelcontextprotocol/sdk`) — stdio MCP server transport and protocol primitives.
 - **[Zod](https://github.com/colinhacks/zod)** (`zod`) — runtime schema validation for `@tragent-janus/protocol`.
 

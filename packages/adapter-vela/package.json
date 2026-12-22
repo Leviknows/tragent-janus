@@ -1,0 +1,42 @@
+{
+  "name": "@tragent-janus/adapter-vela",
+  "version": "0.1.0",
+  "description": "Thin zero-trading @luxalgo/vela VelaWorkspace adapter implementing the engine-agnostic tragent-janus ChartAdapter contract.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leviknows/tragent-janus.git",
+    "directory": "packages/adapter-vela"
+  },
+  "homepage": "https://github.com/Leviknows/tragent-janus#readme",
+  "bugs": {
+    "url": "https://github.com/Leviknows/tragent-janus/issues"
+  },
+  "type": "module",
+  "files": ["dist", "NOTICE"],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": ["vela", "chart", "candlestick", "adapter", "trading", "ai-agent"],
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.typecheck.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@luxalgo/vela": "^0.11.5",
+    "@tragent-janus/protocol": "workspace:*",
+    "zod": "^4.0.0"
+  }
+}

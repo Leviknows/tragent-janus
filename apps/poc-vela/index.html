@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self' ws://127.0.0.1:*" />
+    <title>tragent-janus · Vela 4-Gate PoC</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c0f14;
+        --surface: #141922;
+        --border: #252c38;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --accent: #3b82f6;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+        font-size: 13px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button:where(:not(.vela-ui *)) {
+        background: #1f2733;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 10px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button:where(:not(.vela-ui *)):hover { border-color: var(--accent); }
+      button.primary:where(:not(.vela-ui *)) {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      main {
+        display: grid;
+        grid-template-rows: 1fr 160px;
+        height: calc(100vh - 45px);
+      }
+      #stage {
+        width: 100%;
+        height: 100%;
+        position: relative;
+        overflow: hidden;
+        background: #0f131a;
+      }
+      #log {
+        margin: 0;
+        padding: 10px 14px;
+        overflow: auto;
+        border-top: 1px solid var(--border);
+        background: #0a0d12;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        line-height: 1.45;
+        color: #c9d1d9;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>tragent-janus · Vela 4-Gate PoC</h1>
+      <div class="controls">
+        <button id="btn-all" class="primary">Run All Gates</button>
+        <button id="btn-g1">G1 zh-CN Locale</button>
+        <button id="btn-g2">G2 Provider &amp; Replay</button>
+        <button id="btn-g3">G3 Privacy &amp; 2× Capture</button>
+        <button id="btn-g4">G4 Canonical Indicators</button>
+        <span id="status" style="color: var(--muted); align-self: center; margin-left: 6px;">ready</span>
+      </div>
+    </header>
+    <main>
+      <div id="stage"></div>
+      <pre id="log">Ready. Click "Run All Gates" or run `pnpm --filter @tragent-janus/poc-vela verify`.</pre>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

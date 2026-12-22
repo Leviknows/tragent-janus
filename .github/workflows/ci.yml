@@ -32,8 +32,16 @@ jobs:
 
       - name: Redline & Protocol Purity Check
         run: |
-          if grep -rnE "BinanceAdapter|BybitAdapter|KrakenAdapter|ExecutionAdapter|PaperExecutionAdapter|api\.binance\.com|fapi\.binance\.com|www\.okx\.com|stream\.binance\.com|fstream\.binance\.com|ws\.okx\.com|innerHTML|outerHTML|insertAdjacentHTML|eval\(" packages/adapter-tradecanvas/src apps/workbench/src; then
+          if grep -rnE "BinanceAdapter|BybitAdapter|KrakenAdapter|ExecutionAdapter|PaperExecutionAdapter|api\.binance\.com|fapi\.binance\.com|www\.okx\.com|stream\.binance\.com|fstream\.binance\.com|ws\.okx\.com|innerHTML|outerHTML|insertAdjacentHTML|eval\(" packages/adapter-tradecanvas/src apps/workbench/src packages/adapter-vela/src apps/workbench-vela/src; then
             echo "::error::Forbidden browser redline pattern detected"
+            exit 1
+          fi
+          if grep -rnE --exclude-dir=__tests__ "@luxalgo/vela-pinets|@luxalgo/vela/providers/|attribution:[[:space:]]*false" packages/adapter-vela/src apps/workbench-vela/src; then
+            echo "::error::Forbidden Vela provider, AGPL scripting, or attribution override detected"
+            exit 1
+          fi
+          if grep -qiE "vela-pinets|pinets" pnpm-lock.yaml; then
+            echo "::error::AGPL pinets dependency detected in pnpm-lock.yaml"
             exit 1
           fi
           node -e "

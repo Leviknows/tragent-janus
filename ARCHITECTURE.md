@@ -19,10 +19,12 @@ Binance / OKX Public REST & WS
             └──► 127.0.0.1 Loopback WS/HTTP Bridge (Host/Origin + Token + stream relay)
                         │
                         ▼
-                 apps/workbench (single native toolbar + ChartWidgetGrid)
+                 apps/workbench       (TradeCanvas shell, single native toolbar + ChartWidgetGrid)
+                 apps/workbench-vela  (Vela shell, native topbar + right icon sidebar + grid)
                   └── ChartAdapter (engine-agnostic)
                         ├── packages/adapter-tradecanvas (primary)
-                        └── packages/adapter-lwc-v5 (future sibling / fallback)
+                        ├── packages/adapter-vela        (sibling, @luxalgo/vela Apache-2.0)
+                        └── packages/adapter-lwc-v5      (future sibling / fallback)
 ```
 
 Browser code **never** imports exchange adapters or opens direct connections to Binance/OKX.
@@ -39,13 +41,14 @@ Every bar window conforms to `BarSnapshotSchema` in `@tragent-janus/protocol`:
 When `replay_to(as_of_ms)` is active:
 1. `market-core` hard-truncates bars strictly to closed bars with `closeMs <= asOfMs` (both REST and WS use exclusive `closeMs = openMs + timeframeMs`), recomputes canonical indicators, and runs `get_market_analysis` strictly on that truncated snapshot/version.
 2. Live bar WS ticks, watchlist quote updates, compare series, and cached `symbolInfo` panels are suppressed/dropped so zero future data can enter the view or cache during replay.
-3. `ChartAdapter` applies `filterDrawingsForReplay(drawings, asOfMs)` and `timeMs <= asOfMs` mark filtering so neither future anchor drawings nor future marks render during rewind.
+3. `ChartAdapter` applies `filterDrawingsForReplay(drawings, asOfMs)` and `timeMs <= asOfMs` mark filtering so neither future anchor drawings nor future marks render during rewind. In `adapter-vela`, replay bypasses Vela's module-global `sharedBarStore` by passing truncated bars directly via `setMarket({ data })` (preventing cached future-bar leakage) and exits back to the live bridge with `force: true`.
 4. `get_viewport_snapshot` returns the exact `snapshotVersion`, visible range, canonical indicator series, and non-private drawings matching the active replay cut.
 
 ## 3. Canonical vs. Client-Visual Indicator Parity
 
 - **`canonical`**: Computed exclusively in `market-core` and versioned with `snapshotVersion`. Chart adapters render these sequences verbatim via plugin overlays/panes so visual plots and MCP reads cannot drift (Wilder vs. EMA smoothing, population vs. sample stddev, UTC VWAP anchors).
-- **`client_visual`**: Engine-native convenience studies (e.g., TradeCanvas built-in SMC or oscillators). Clearly tagged as `source: 'client_visual'` and never treated as authoritative MCP readback.
+- **`client_visual`**: Engine-native convenience studies (e.g., TradeCanvas built-in SMC or oscillators, or Vela built-in studies). Clearly tagged as `source: 'client_visual'` and never treated as authoritative MCP readback. In `adapter-vela`, canonical series are rendered via `registerNativeIndicator` using a slot-keyed controller map (`maxAbsDiff = 0`, in-place tick updates, and automatic re-bind across `setMarket` restarts).
+- **Optional Scripting Boundary**: `adapter-vela` exposes only an optional `registerScriptingEngine(engine: ScriptingEngine)` pass-through interface. AGPL-3.0 `@luxalgo/vela-pinets` / `pinets` is **never** a required or bundled dependency.
 
 ## 4. Zero Trading Execution Boundary
 
@@ -65,10 +68,18 @@ All drawing persistence uses `DrawingStoreFileSchema` (`schemaVersion: 1`) keyed
 
 Engine adapters maintain a metadata sidecar when the underlying engine's incremental `updateDrawing` patch does not accept `meta` directly, preventing full `setDrawings` resets from breaking undo/redo stacks.
 
+In `adapter-vela`:
+- Private drawings are temporarily masked during public-only `captureImage` via `chart.drawings.setExternalDrag(..., { visible: false })` (hiding both under-candle and over-candle drawings plus price-axis chips, firing 0 drawing events, preserving `canUndo()`), and restored in a `finally` block.
+- Native Vela multi-chart drawing sync is always forced off (`sync.set('drawings', false)`) so secondary cells only ever receive mirrored public drawings, retracting immediately if a drawing is toggled `private: true`.
+- The default visible bottom-left Vela attribution remains enabled (`attribution` is never set to `false`), and `packages/adapter-vela/NOTICE` preserves the upstream Apache-2.0 attribution.
+- Localization overlays `SUPPLEMENTAL_ZH_HANS` (147 keys) onto Vela `0.11.5`'s shipped `zh-Hans` catalog (2,555 keys) via `registerLocale` to reach 100% (`2702/2702`) Simplified Chinese coverage.
+- `apps/workbench-vela` enables Vela's native right icon sidebar (`sidebar`: Watchlist, SMC analysis, drawing privacy, AI/status, plus native Object Tree and Data Window), replaces the native indicator picker via the official `'indicators'` slot override (unified three-column library combining 7 canonical indicators with 106 Vela built-ins and local SVG previews), and provides a dual-pane symbol search dialog with local `data:image/svg+xml` coin/venue icons, same-asset sibling venues, and strict live-quote suppression during replay/offline mode.
+
 ## 6. Local Security Boundary
 
 - Loopback bridge binds strictly to `127.0.0.1` (never `0.0.0.0`).
-- Browser enforces CSP `connect-src 'self' ws://127.0.0.1:*` in `apps/workbench/index.html` to lock down single-source networking at the browser kernel level.
+- Browser enforces CSP `connect-src 'self' ws://127.0.0.1:*` in `apps/workbench/index.html` and `apps/workbench-vela/index.html` to lock down single-source networking at the browser kernel level.
+- Browser code in `apps/workbench-vela` and `packages/adapter-vela` never imports `@luxalgo/vela/providers/*` or exchange hostnames.
 - Rejects requests with invalid `Host` or `Origin` headers to prevent DNS rebinding.
 - Requires per-session pairing token verified via constant-time SHA-256 digest comparison for HTTP API and WS bridge operations.
 - Multi-chart drawing mirroring copies only public drawings to secondary cells; private owner sketches remain strictly isolated from secondary cells, MCP reads, and `capture_chart`.
