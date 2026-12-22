@@ -3,6 +3,7 @@
 **AI-First open-source financial chart workbench & versioned market/indicator snapshot engine.**
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![CI](https://github.com/Leviknows/tragent-janus/actions/workflows/ci.yml/badge.svg)
 ![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-green.svg)
 ![MCP Tools: 14](https://img.shields.io/badge/MCP_tools-14_(7R_%2F_7W)-786de1.svg)
 ![Zero Trading](https://img.shields.io/badge/trading_execution-none-emerald.svg)
@@ -130,6 +131,12 @@ pnpm mcp:bridge     # Start standalone MCP stdio + loopback bridge on port 47123
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Topology, anti-lookahead contract, indicator parity, and security boundaries
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Development setup, PR checklist, and architectural redlines
 - [SECURITY.md](./SECURITY.md) — Threat model, loopback protections, privacy isolation, and reporting
+
+## Acknowledgments
+
+- **[TradeCanvas](https://github.com/bonguynvan/tradecanvas)** (`@tradecanvas/chart` and `@tradecanvas/core`, MIT License) — default charting engine, native toolbar/drawing SVG icons, and pure headless candlestick pattern & SMC detectors.
+- **[Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk)** (`@modelcontextprotocol/sdk`) — stdio MCP server transport and protocol primitives.
+- **[Zod](https://github.com/colinhacks/zod)** (`zod`) — runtime schema validation for `@tragent-janus/protocol`.
 
 ## License
 

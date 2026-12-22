@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "description": "Thin zero-trading @tradecanvas/chart ChartWidgetGrid adapter implementing the engine-agnostic tragent-janus ChartAdapter contract.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leviknows/tragent-janus.git",
+    "directory": "packages/adapter-tradecanvas"
+  },
+  "homepage": "https://github.com/Leviknows/tragent-janus#readme",
+  "bugs": {
+    "url": "https://github.com/Leviknows/tragent-janus/issues"
+  },
   "type": "module",
   "files": ["dist"],
   "engines": {

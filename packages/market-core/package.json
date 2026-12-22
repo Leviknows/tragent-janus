@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "description": "Headless Binance/OKX single-source market engine with SHA-256 versioned snapshots, ref-counted WS streaming, canonical indicators, and headless SMC/pattern analysis.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leviknows/tragent-janus.git",
+    "directory": "packages/market-core"
+  },
+  "homepage": "https://github.com/Leviknows/tragent-janus#readme",
+  "bugs": {
+    "url": "https://github.com/Leviknows/tragent-janus/issues"
+  },
   "type": "module",
   "files": ["dist"],
   "engines": {

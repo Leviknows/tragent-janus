@@ -3,6 +3,14 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leviknows/tragent-janus.git"
+  },
+  "homepage": "https://github.com/Leviknows/tragent-janus#readme",
+  "bugs": {
+    "url": "https://github.com/Leviknows/tragent-janus/issues"
+  },
   "packageManager": "pnpm@11.4.0",
   "engines": {
     "node": ">=22.0.0"

@@ -7,7 +7,8 @@ import { createServer } from 'vite';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 const outDir = path.join(appRoot, 'poc-results');
-const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const chromePath = process.env.CHROME_PATH || (fs.existsSync(macChrome) ? macChrome : undefined);
 
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -28,7 +29,7 @@ const consoleWarnings = [];
 let browser;
 try {
   browser = await chromium.launch({
-    executablePath: chromePath,
+    ...(chromePath ? { executablePath: chromePath } : {}),
     headless: true,
     args: [
       '--use-gl=angle',
