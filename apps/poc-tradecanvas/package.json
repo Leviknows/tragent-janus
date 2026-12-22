@@ -1,0 +1,19 @@
+{
+  "name": "@tragent-janus/poc-tradecanvas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5179",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify": "node scripts/verify-poc.mjs"
+  },
+  "dependencies": {
+    "@tradecanvas/chart": "^3.17.1",
+    "@tragent-janus/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "vite": "^8.0.0"
+  }
+}

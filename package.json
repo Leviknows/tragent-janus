@@ -1,0 +1,22 @@
+{
+  "name": "tragent-janus",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@11.4.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --filter '@tragent-janus/*' build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "poc:dev": "pnpm --filter @tragent-janus/poc-tradecanvas dev",
+    "poc:verify": "pnpm --filter @tragent-janus/poc-tradecanvas verify"
+  },
+  "devDependencies": {
+    "@types/node": "^22.12.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
