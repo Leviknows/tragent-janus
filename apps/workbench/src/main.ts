@@ -173,11 +173,11 @@ function refresh() {
   const meta = adapter.getCurrentSnapshot()?.meta;
   const displayedCount = adapter.getDisplayedBars().length;
   el('active-market').textContent = meta
-    ? `${meta.market.venue.toUpperCase()} ${meta.market.marketType === 'perp' ? '永续' : '现货'} · ${meta.market.symbol} · ${meta.timeframe}`
+    ? `${meta.market.venue === 'binance' ? 'Binance' : 'OKX'} ${meta.market.marketType === 'perp' ? '永续' : '现货'} · ${meta.market.symbol} ${meta.timeframe}`
     : '—';
   if (meta) {
-    const tailText = meta.hasUnclosedTail ? '含未收盘尾柱' : '已收盘';
-    const gapText = meta.gaps.length ? `${meta.gaps.length} 缺口` : '0 缺口';
+    const tailText = meta.hasUnclosedTail ? '未收盘' : '已收盘';
+    const gapText = meta.gaps.length ? `${meta.gaps.length}缺口` : '无缺口';
     el('bar-status').textContent = `${displayedCount} 根 · ${tailText} · ${gapText}`;
   } else {
     el('bar-status').textContent = '—';
