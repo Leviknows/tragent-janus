@@ -220,6 +220,7 @@ describe('stdio MCP tools over the SDK transport', () => {
     ['get_snapshot', { snapshotVersion: 'bad' }, 'INVALID_PARAMS'],
     ['get_bars', { ...query, limit: 0 }, 'INVALID_PARAMS'],
     ['get_indicators', { indicators }, 'INVALID_PARAMS'],
+    ['get_indicators', { snapshotVersion: 'not-a-sha', ...query, indicators }, 'INVALID_PARAMS'],
     ['inspect_as_of', { ...query, asOfMs: null }, 'INVALID_PARAMS'],
   ] as const)('returns JSON errors for %s (#%#)', async (name, params, code) => {
     const client = await connectMcp();

@@ -1,5 +1,6 @@
 import {
   GetBarsRequestSchema,
+  GetIndicatorsBySnapshotRequestSchema,
   GetIndicatorsRequestSchema,
   InspectAsOfRequestSchema,
   JanusServiceError,
@@ -23,8 +24,13 @@ export async function readMarket(core: MarketCoreService, method: string, params
       }
       return snapshot;
     }
-    case 'get_indicators':
+    case 'get_indicators': {
+      // Prevent a malformed snapshotVersion from silently falling through the union to a live query.
+      if (params !== null && typeof params === 'object' && 'snapshotVersion' in params) {
+        return core.getIndicators(GetIndicatorsBySnapshotRequestSchema.parse(params));
+      }
       return core.getIndicators(GetIndicatorsRequestSchema.parse(params));
+    }
     case 'inspect_as_of':
       return core.inspectAsOf(InspectAsOfRequestSchema.parse(params));
     default:

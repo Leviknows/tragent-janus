@@ -17,8 +17,8 @@ Gives humans a fast, local-first charting, drawing, and bar-replay workbench, an
 |---|---|---|
 | `packages/protocol` | Engine-agnostic Zod v4 schemas (`Bar`, `Snapshot`, `IndicatorSpec`, `DrawingIR`, `ReplayState`, `ChartAdapter`) | **M0 Ready** |
 | `apps/poc-tradecanvas` | Interactive & Playwright automated 4-gate PoC harness for `@tradecanvas/chart` | **M0 Ready** |
-| `packages/market-core` | Headless Binance/OKX bar & canonical indicator snapshot engine | Planned (M1) |
-| `packages/mcp-server` | Standard stdio MCP server + `127.0.0.1` loopback WS/HTTP bridge | Planned (M1) |
+| `packages/market-core` | Headless Binance/OKX bar & canonical indicator snapshot engine | **M1 Ready** |
+| `packages/mcp-server` | Standard stdio MCP server + `127.0.0.1` loopback WS/HTTP bridge | **M1 Ready** |
 | `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` implementation of `ChartAdapter` | Planned (M2) |
 | `apps/workbench` | Minimal Vite offline-capable charting shell | Planned (M2) |
 

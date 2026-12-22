@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "@tragent-janus/market-core": "workspace:*",
     "@tragent-janus/protocol": "workspace:*",
     "ws": "^8.18.0",
     "zod": "^4.0.0"

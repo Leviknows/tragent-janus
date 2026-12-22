@@ -43,8 +43,15 @@ async function main() {
   let server: McpServer | undefined;
   try {
     if (enabled) {
+      const allowedOrigins = process.env.JANUS_BRIDGE_ALLOWED_ORIGINS
+        ?.split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean);
       bridge = await createLoopbackBridge({
-        marketCore, port: Number(port), token: process.env.JANUS_BRIDGE_TOKEN,
+        marketCore,
+        port: Number(port),
+        token: process.env.JANUS_BRIDGE_TOKEN,
+        allowedOrigins,
       });
       process.stderr.write(`Janus bridge ${bridge.url} (${bridge.wsUrl})\nPairing token: ${bridge.token}\n`);
     }

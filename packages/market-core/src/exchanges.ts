@@ -94,8 +94,12 @@ const OKX_INTERVALS: Record<Timeframe, string> = {
   '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1Dutc',
 };
 
+function isOkxHistorical(timeframe: Timeframe, nowMs: number, endMs?: number): boolean {
+  return endMs != null && endMs < nowMs - TIMEFRAME_MS[timeframe];
+}
+
 function okxUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: number): URL {
-  const historical = endMs != null && endMs < nowMs - TIMEFRAME_MS[req.timeframe];
+  const historical = isOkxHistorical(req.timeframe, nowMs, endMs);
   const url = new URL(historical
     ? 'https://www.okx.com/api/v5/market/history-candles'
     : 'https://www.okx.com/api/v5/market/candles');
@@ -156,10 +160,13 @@ export function createExchangeFetcher({
     const effectiveNowMs = Math.min(req.asOfMs ?? nowMs, nowMs);
     let endMs = req.asOfMs == null ? req.toMs : Math.min(req.toMs ?? Infinity, effectiveNowMs);
     const { venue, marketType } = req.market;
-    const pageSize = venue === 'okx' ? 300 : marketType === 'spot' ? 1000 : 1500;
     const byTime = new Map<number, Bar>();
     let target = req.limit;
     while (byTime.size < target && (endMs == null || endMs >= (req.fromMs ?? 0))) {
+      // OKX /market/candles caps at 300 bars/page; /market/history-candles caps at 100 bars/page.
+      const pageSize = venue === 'okx'
+        ? (isOkxHistorical(req.timeframe, nowMs, endMs) ? 100 : 300)
+        : (marketType === 'spot' ? 1000 : 1500);
       const limit = Math.min(pageSize, target - byTime.size);
       const url = venue === 'okx'
         ? okxUrl(req, limit, nowMs, endMs)

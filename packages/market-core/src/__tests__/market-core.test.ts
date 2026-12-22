@@ -349,6 +349,40 @@ describe('backwards pagination', () => {
     expect(bars.map((b) => b.openMs)).toEqual(Array.from({ length: pageSize + 2 }, (_, i) => i * minute));
   });
 
+  it('caps OKX history-candles pages at 100 bars so pagination does not terminate early', async () => {
+    const requestedLimits: number[] = [];
+    const totalBars = 250;
+    const fetchImpl = vi.fn(async (input: string) => {
+      const url = new URL(input);
+      expect(url.pathname).toBe('/api/v5/market/history-candles');
+      const limit = Number(url.searchParams.get('limit'));
+      requestedLimits.push(limit);
+      expect(limit).toBeLessThanOrEqual(100);
+      const afterMs = Number(url.searchParams.get('after'));
+      const endIndex = Math.floor((afterMs - 1) / minute);
+      const startIndex = Math.max(0, endIndex - limit + 1);
+      const rows = Array.from(
+        { length: endIndex - startIndex + 1 },
+        (_, i) => candle(startIndex + i),
+      ).reverse();
+      return Response.json({ code: '0', data: rows });
+    });
+    const fetchBars = createExchangeFetcher({ fetchImpl, now: () => 10_000 * minute });
+    const req = request({
+      market: { ...okx, marketType: 'perp' },
+      asOfMs: totalBars * minute,
+      limit: totalBars,
+    });
+    const bars = await fetchBars(req);
+    const snap = buildBarSnapshot(req, bars, 10_000 * minute);
+    // Forming tail bar at index 250 increments target by 1 so all 250 closed slots are filled.
+    expect(requestedLimits).toEqual([100, 100, 51]);
+    expect(snap.bars).toHaveLength(totalBars);
+    expect(snap.meta.hasUnclosedTail).toBe(false);
+    expect(snap.bars[0]?.openMs).toBe(0);
+    expect(snap.bars.at(-1)?.openMs).toBe((totalBars - 1) * minute);
+  });
+
   it('fills a closed-only limit even when the replay candle is still forming', async () => {
     const fetchImpl = vi.fn(async (url: string) => {
       const params = new URL(url).searchParams;
