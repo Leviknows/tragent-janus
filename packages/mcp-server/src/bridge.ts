@@ -17,6 +17,7 @@ import {
   safeJsonError,
   verifyTokenConstantTime,
 } from './security.js';
+import { createStreamRelay } from './streamRelay.js';
 import { workbenchDisconnected, type WorkbenchHub } from './workbenchHub.js';
 
 const MAX_HTTP_BYTES = 1_048_576;
@@ -84,12 +85,22 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 async function routeHttp(req: IncomingMessage, core: MarketCoreService, token: string) {
-  const path = req.url?.split('?', 1)[0] ?? '';
+  const target = req.url ?? '';
+  const path = target.split('?', 1)[0] ?? '';
   if (req.method === 'GET' && path === '/health') {
     return { ok: true, service: 'tragent-janus-mcp-bridge', version: '0.1.0', mode: 'read-only' };
   }
   if (path.startsWith('/api/v1/')) requireToken(req, token);
   if (req.method === 'GET') {
+    if (path === '/api/v1/symbols') {
+      const query = new URLSearchParams(target.slice(path.length));
+      return readMarket(core, 'search_symbols', {
+        query: query.get('q') ?? query.get('query') ?? undefined,
+        venue: query.get('venue') ?? undefined,
+        marketType: query.get('marketType') ?? undefined,
+        limit: query.has('limit') ? Number(query.get('limit')) : undefined,
+      });
+    }
     const snapshot = /^\/api\/v1\/snapshots\/([^/]+)$/.exec(path);
     if (snapshot) return readMarket(core, 'get_snapshot', { snapshotVersion: snapshot[1] });
   }
@@ -101,6 +112,8 @@ async function routeHttp(req: IncomingMessage, core: MarketCoreService, token: s
         return readMarket(core, 'get_indicators', await readBody(req));
       case '/api/v1/inspect-as-of':
         return readMarket(core, 'inspect_as_of', await readBody(req));
+      case '/api/v1/analysis':
+        return readMarket(core, 'get_market_analysis', await readBody(req));
     }
   }
   throw new JanusServiceError('INVALID_PARAMS', 'Route not found', 404);
@@ -124,6 +137,7 @@ interface WorkbenchConnection {
 }
 
 function handleSocket(ws: WebSocket, core: MarketCoreService, workbench?: WorkbenchConnection) {
+  const handleStream = createStreamRelay(ws, core);
   let clientId: string | undefined;
   ws.on('close', () => {
     // A reconnect may reuse the same clientId before the old socket closes.
@@ -155,10 +169,11 @@ function handleSocket(ws: WebSocket, core: MarketCoreService, workbench?: Workbe
         workbench.socket = ws;
         clientId = params.clientId;
         result = { registered: true, clientId };
+      } else if (message.method === 'ping') {
+        result = { pong: true };
       } else {
-        result = message.method === 'ping'
-          ? { pong: true }
-          : await readMarket(core, message.method, message.params);
+        result = handleStream(message.method, message.params)
+          ?? await readMarket(core, message.method, message.params);
       }
       reply = JSON.stringify({ id, ok: true, result });
     } catch (err) {

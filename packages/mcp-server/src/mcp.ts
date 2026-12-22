@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import {
+  AnalysisOptionsSchema,
   CaptureChartRequestSchema,
   CaptureChartResponseSchema,
   DrawRequestSchema,
@@ -38,6 +39,11 @@ const indicatorInput = GetBarsRequestSchema.partial().extend({
   snapshotVersion: SnapshotVersionSchema.optional(),
 });
 
+const analysisInput = GetBarsRequestSchema.partial().extend({
+  ...AnalysisOptionsSchema.shape,
+  snapshotVersion: SnapshotVersionSchema.optional(),
+});
+
 const marketTools = {
   get_bars: {
     description: 'Read a versioned bar snapshot for a market and timeframe.',
@@ -54,6 +60,10 @@ const marketTools = {
   inspect_as_of: {
     description: 'Inspect bars and canonical indicators at an asOfMs cutoff.',
     schema: InspectAsOfRequestSchema,
+  },
+  get_market_analysis: {
+    description: 'Analyze canonical bars for candlestick patterns, fair value gaps, order blocks, RSI divergences, and session volume profiles.',
+    schema: analysisInput,
   },
 };
 
