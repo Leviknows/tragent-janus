@@ -1,0 +1,181 @@
+import {
+  BarSchema,
+  JanusServiceError,
+  TIMEFRAME_MS,
+  type Bar,
+  type GetBarsRequest,
+  type MarketType,
+  type Timeframe,
+  type Venue,
+} from '@tragent-janus/protocol';
+import { VenueRateLimiter, type RateLimits } from './rateLimiter.js';
+
+export function normalizeBinanceSymbol(symbol: string): string {
+  const pair = symbol.trim().toUpperCase().replace(/[-_]/g, '');
+  if (!pair) throw new JanusServiceError('INVALID_PARAMS', 'Empty Binance symbol', 400);
+  return pair;
+}
+
+export function normalizeOkxSymbol(symbol: string, marketType: MarketType): string {
+  const raw = symbol.trim().toUpperCase().replace(/_/g, '-').replace(/-SWAP$/, '');
+  const pair = raw.includes('-') ? raw : raw.replace(/^(.+?)(USDT|USDC|USD|BTC|ETH|EUR)$/, '$1-$2');
+  if (!/^[^-\s]+-[^-\s]+$/.test(pair)) {
+    throw new JanusServiceError('INVALID_PARAMS', 'Expected an OKX base-quote symbol', 400);
+  }
+  return marketType === 'perp' ? pair + '-SWAP' : pair;
+}
+
+function upstream(message: string): JanusServiceError {
+  return new JanusServiceError('UPSTREAM_ERROR', message, 502);
+}
+
+function numeric(value: unknown): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') return Number(value);
+  throw upstream('Invalid candle field');
+}
+
+function parseRows(venue: Venue, rows: unknown, timeframe: Timeframe, effectiveNowMs: number): Bar[] {
+  if (!Array.isArray(rows)) throw upstream('Expected candle rows');
+  const byTime = new Map<number, Bar>();
+  for (const row of rows) {
+    if (!Array.isArray(row)) throw upstream('Expected a candle array');
+    const confirm = venue === 'okx' ? row[8] : '1';
+    if (confirm !== '0' && confirm !== '1') throw upstream('Invalid OKX confirmation flag');
+    const openMs = numeric(row[0]);
+    const closeMs = openMs + TIMEFRAME_MS[timeframe];
+    const result = BarSchema.safeParse({
+      openMs,
+      closeMs,
+      open: numeric(row[1]),
+      high: numeric(row[2]),
+      low: numeric(row[3]),
+      close: numeric(row[4]),
+      volume: numeric(row[5]),
+      closed: confirm === '1' && closeMs <= effectiveNowMs,
+    });
+    if (!result.success) throw upstream('Invalid OHLCV candle');
+    byTime.set(openMs, result.data);
+  }
+  return Array.from(byTime.values()).sort((a, b) => a.openMs - b.openMs);
+}
+
+export function parseBinanceKlines(rows: unknown, timeframe: Timeframe, effectiveNowMs: number): Bar[] {
+  return parseRows('binance', rows, timeframe, effectiveNowMs);
+}
+
+export function parseOkxCandles(rows: unknown, timeframe: Timeframe, effectiveNowMs: number): Bar[] {
+  return parseRows('okx', rows, timeframe, effectiveNowMs);
+}
+
+export interface ExchangeOptions {
+  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+  now?: () => number;
+  rateLimits?: RateLimits;
+}
+
+function binanceUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: number): URL {
+  const url = new URL(req.market.marketType === 'spot'
+    ? 'https://api.binance.com/api/v3/klines'
+    : 'https://fapi.binance.com/fapi/v1/klines');
+  url.searchParams.set('symbol', normalizeBinanceSymbol(req.market.symbol));
+  url.searchParams.set('interval', req.timeframe);
+  url.searchParams.set('limit', String(limit));
+  // With startTime Binance pages forward. For a wider window fetch the newest
+  // page by endTime alone and enforce the lower bound during truncation.
+  if (req.fromMs != null && (endMs ?? nowMs) - req.fromMs < limit * TIMEFRAME_MS[req.timeframe]) {
+    url.searchParams.set('startTime', String(req.fromMs));
+  }
+  if (endMs != null) url.searchParams.set('endTime', String(endMs));
+  return url;
+}
+
+const OKX_INTERVALS: Record<Timeframe, string> = {
+  '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1Dutc',
+};
+
+function okxUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: number): URL {
+  const historical = endMs != null && endMs < nowMs - TIMEFRAME_MS[req.timeframe];
+  const url = new URL(historical
+    ? 'https://www.okx.com/api/v5/market/history-candles'
+    : 'https://www.okx.com/api/v5/market/candles');
+  url.searchParams.set('instId', normalizeOkxSymbol(req.market.symbol, req.market.marketType));
+  url.searchParams.set('bar', OKX_INTERVALS[req.timeframe]);
+  url.searchParams.set('limit', String(limit));
+  // OKX "after" means strictly older than this timestamp.
+  if (endMs != null) url.searchParams.set('after', String(endMs + 1));
+  return url;
+}
+
+export function createExchangeFetcher({
+  fetchImpl = fetch, now = Date.now, rateLimits,
+}: ExchangeOptions = {}) {
+  const limiter = new VenueRateLimiter(rateLimits, now);
+  const pages = new Map<string, Promise<unknown>>();
+
+  // Two distinct windows can share a REST page. Only the raw rows are
+  // shared, since each caller still has its own clock and replay cutoff.
+  function getPage(venue: Venue, url: URL): Promise<unknown> {
+    const existing = pages.get(url.href);
+    if (existing) return existing;
+    const page = loadPage(venue, url).finally(() => pages.delete(url.href));
+    pages.set(url.href, page);
+    return page;
+  }
+
+  async function loadPage(venue: Venue, url: URL): Promise<unknown> {
+    limiter.acquire(venue);
+    try {
+      const response = await fetchImpl(url.href, { redirect: 'error' });
+      if (response.status === 429 || response.status === 418) {
+        void response.body?.cancel().catch(() => {});
+        limiter.onRateLimit(venue, response.headers.get('Retry-After'));
+      }
+      const payload: unknown = await response.json();
+      if (venue === 'okx') {
+        if (!payload || typeof payload !== 'object' || !('code' in payload)) {
+          throw upstream('Invalid OKX response');
+        }
+        if (payload.code === '50011' || payload.code === 50011) {
+          limiter.onRateLimit(venue, response.headers.get('Retry-After'));
+        }
+        if (!response.ok || payload.code !== '0' || !('data' in payload)) {
+          throw upstream('OKX candle request failed');
+        }
+        return payload.data;
+      }
+      if (!response.ok) throw upstream(`Binance HTTP ${response.status}`);
+      return payload;
+    } catch (error) {
+      if (error instanceof JanusServiceError) throw error;
+      throw upstream(`Unable to load ${venue} candles`);
+    }
+  }
+
+  return async (req: GetBarsRequest, nowMs = now()): Promise<Bar[]> => {
+    const effectiveNowMs = Math.min(req.asOfMs ?? nowMs, nowMs);
+    let endMs = req.asOfMs == null ? req.toMs : Math.min(req.toMs ?? Infinity, effectiveNowMs);
+    const { venue, marketType } = req.market;
+    const pageSize = venue === 'okx' ? 300 : marketType === 'spot' ? 1000 : 1500;
+    const byTime = new Map<number, Bar>();
+    let target = req.limit;
+    while (byTime.size < target && (endMs == null || endMs >= (req.fromMs ?? 0))) {
+      const limit = Math.min(pageSize, target - byTime.size);
+      const url = venue === 'okx'
+        ? okxUrl(req, limit, nowMs, endMs)
+        : binanceUrl(req, limit, nowMs, endMs);
+      const rows = await getPage(venue, url);
+      const page = parseRows(venue, rows, req.timeframe, effectiveNowMs);
+      // A forming tail must not consume the last slot of a closed-only query.
+      if (!byTime.size && (req.asOfMs != null || !req.includeUnclosed) && page.at(-1)?.closed === false) {
+        target++;
+      }
+      for (const bar of page) byTime.set(bar.openMs, bar);
+      if (page.length < limit) break;
+      const oldest = page[0]!.openMs;
+      if (endMs != null && oldest > endMs) break;
+      endMs = oldest - 1;
+    }
+    return Array.from(byTime.values()).sort((a, b) => a.openMs - b.openMs);
+  };
+}
