@@ -78,7 +78,7 @@ function rma(values: Line, period: number): Line {
   return ema(values, period, 1 / period);
 }
 
-function rsi(closes: number[], period: number): Line {
+export function rsi(closes: number[], period: number): Line {
   const moves = closes.map((value, i) => i === 0 ? null : value - closes[i - 1]!);
   const gains = rma(moves.map((x) => x === null ? null : Math.max(x, 0)), period);
   const losses = rma(moves.map((x) => x === null ? null : Math.max(-x, 0)), period);

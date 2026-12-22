@@ -1,19 +1,27 @@
 import {
   GetBarsRequestSchema,
   GetIndicatorsRequestSchema,
+  GetMarketAnalysisBySnapshotRequestSchema,
+  GetMarketAnalysisRequestSchema,
   InspectAsOfRequestSchema,
   JanusServiceError,
+  SearchSymbolsRequestSchema,
   SnapshotVersionSchema,
+  SubscribeBarsRequestSchema,
+  SubscribeQuotesRequestSchema,
   type BarSnapshot,
   type GetBarsRequest,
   type MarketCoreService,
 } from '@tragent-janus/protocol';
 import type { z } from 'zod';
-import { createExchangeFetcher, type ExchangeOptions } from './exchanges.js';
+import { computeMarketAnalysis } from './analysis.js';
+import { searchSymbols } from './catalog.js';
+import { createExchangeClient, type ExchangeOptions } from './exchanges.js';
 import { prepareCanonicalIndicators } from './indicators.js';
 import { SnapshotCache, buildBarSnapshot } from './snapshot.js';
+import { createMarketStreams, type StreamOptions } from './stream.js';
 
-export interface MarketCoreOptions extends ExchangeOptions {
+export interface MarketCoreOptions extends ExchangeOptions, StreamOptions {
   maxSnapshots?: number;
 }
 
@@ -29,11 +37,18 @@ function validate<T>(schema: z.ZodType<T>, input: unknown): T {
 
 export function createMarketCore(options: MarketCoreOptions = {}): Required<MarketCoreService> {
   const now = options.now ?? Date.now;
-  const fetchBars = createExchangeFetcher(options);
+  const exchange = createExchangeClient(options);
   const cache = new SnapshotCache(options.maxSnapshots);
   const pending = new Map<string, Promise<BarSnapshot>>();
+  const streams = createMarketStreams({ ...options, now, cache, getBars, fetchQuote: exchange.fetchQuote });
+  let closed = false;
+
+  function ensureOpen() {
+    if (closed) throw new JanusServiceError('UPSTREAM_ERROR', 'Market core is closed', 503);
+  }
 
   async function getBars(input: GetBarsRequest): Promise<BarSnapshot> {
+    ensureOpen();
     const req = validate(GetBarsRequestSchema, input);
     if (req.fromMs != null && req.toMs != null && req.fromMs > req.toMs) {
       throw new JanusServiceError('INVALID_PARAMS', 'fromMs must not exceed toMs', 400);
@@ -43,7 +58,8 @@ export function createMarketCore(options: MarketCoreOptions = {}): Required<Mark
     if (existing) return existing;
 
     const startedAt = now();
-    const flight = fetchBars(req, startedAt).then((bars) => {
+    const flight = exchange.fetchBars(req, startedAt).then((bars) => {
+      ensureOpen();
       const snapshot = buildBarSnapshot(req, bars, startedAt);
       cache.set(snapshot);
       return snapshot;
@@ -72,6 +88,29 @@ export function createMarketCore(options: MarketCoreOptions = {}): Required<Mark
       if (!snapshot) throw new JanusServiceError('SNAPSHOT_NOT_FOUND', 'Snapshot not found', 404);
       return { meta: snapshot.meta, series: compute(snapshot) };
     },
+    async getMarketAnalysis(input) {
+      // A supplied version always selects the snapshot schema, even alongside a valid query.
+      const req = input !== null && typeof input === 'object' && 'snapshotVersion' in input
+        ? validate(GetMarketAnalysisBySnapshotRequestSchema, input)
+        : validate(GetMarketAnalysisRequestSchema, input);
+      const snapshot = 'snapshotVersion' in req
+        ? cache.get(req.snapshotVersion)
+        : await getBars({ ...req, includeUnclosed: req.asOfMs != null ? false : req.includeUnclosed });
+      if (!snapshot) throw new JanusServiceError('SNAPSHOT_NOT_FOUND', 'Snapshot not found', 404);
+      return computeMarketAnalysis(snapshot, req);
+    },
+    async searchSymbols(input) {
+      return searchSymbols(validate(SearchSymbolsRequestSchema, input === undefined ? {} : input));
+    },
+    subscribeBars(input, onEvent) {
+      ensureOpen();
+      return streams.subscribeBars(validate(SubscribeBarsRequestSchema, input), onEvent);
+    },
+    subscribeQuotes(markets, onQuotes) {
+      ensureOpen();
+      const req = validate(SubscribeQuotesRequestSchema, { markets });
+      return streams.subscribeQuotes(req.markets, onQuotes);
+    },
     async inspectAsOf(input) {
       const req = validate(InspectAsOfRequestSchema, input);
       const compute = prepareCanonicalIndicators(req.indicators);
@@ -79,7 +118,10 @@ export function createMarketCore(options: MarketCoreOptions = {}): Required<Mark
       return { snapshot, indicators: compute(snapshot) };
     },
     async close() {
-      await Promise.allSettled(pending.values());
+      closed = true;
+      streams.close();
+      exchange.close();
+      pending.clear();
       cache.clear();
     },
   };

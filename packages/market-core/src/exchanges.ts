@@ -1,9 +1,13 @@
 import {
   BarSchema,
   JanusServiceError,
+  MarketQuoteSchema,
   TIMEFRAME_MS,
+  formatMarketId,
   type Bar,
   type GetBarsRequest,
+  type MarketQuote,
+  type MarketRef,
   type MarketType,
   type Timeframe,
   type Venue,
@@ -32,7 +36,27 @@ function upstream(message: string): JanusServiceError {
 function numeric(value: unknown): number {
   if (typeof value === 'number') return value;
   if (typeof value === 'string' && value.trim() !== '') return Number(value);
-  throw upstream('Invalid candle field');
+  throw upstream('Invalid numeric field');
+}
+
+/** REST and WS use the same exclusive close, regardless of the venue's last trade time. */
+export function parseCandle(
+  row: unknown[], timeframe: Timeframe, effectiveNowMs: number, confirmed: boolean,
+): Bar {
+  const openMs = numeric(row[0]);
+  const closeMs = openMs + TIMEFRAME_MS[timeframe];
+  const result = BarSchema.safeParse({
+    openMs,
+    closeMs,
+    open: numeric(row[1]),
+    high: numeric(row[2]),
+    low: numeric(row[3]),
+    close: numeric(row[4]),
+    volume: numeric(row[5]),
+    closed: confirmed && closeMs <= effectiveNowMs,
+  });
+  if (!result.success) throw upstream('Invalid OHLCV candle');
+  return result.data;
 }
 
 function parseRows(venue: Venue, rows: unknown, timeframe: Timeframe, effectiveNowMs: number): Bar[] {
@@ -42,20 +66,8 @@ function parseRows(venue: Venue, rows: unknown, timeframe: Timeframe, effectiveN
     if (!Array.isArray(row)) throw upstream('Expected a candle array');
     const confirm = venue === 'okx' ? row[8] : '1';
     if (confirm !== '0' && confirm !== '1') throw upstream('Invalid OKX confirmation flag');
-    const openMs = numeric(row[0]);
-    const closeMs = openMs + TIMEFRAME_MS[timeframe];
-    const result = BarSchema.safeParse({
-      openMs,
-      closeMs,
-      open: numeric(row[1]),
-      high: numeric(row[2]),
-      low: numeric(row[3]),
-      close: numeric(row[4]),
-      volume: numeric(row[5]),
-      closed: confirm === '1' && closeMs <= effectiveNowMs,
-    });
-    if (!result.success) throw upstream('Invalid OHLCV candle');
-    byTime.set(openMs, result.data);
+    const bar = parseCandle(row, timeframe, effectiveNowMs, confirm === '1');
+    byTime.set(bar.openMs, bar);
   }
   return Array.from(byTime.values()).sort((a, b) => a.openMs - b.openMs);
 }
@@ -90,7 +102,7 @@ function binanceUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: n
   return url;
 }
 
-const OKX_INTERVALS: Record<Timeframe, string> = {
+export const OKX_INTERVALS: Record<Timeframe, string> = {
   '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1Dutc',
 };
 
@@ -111,11 +123,45 @@ function okxUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: numbe
   return url;
 }
 
-export function createExchangeFetcher({
+function tickerUrl({ venue, marketType, symbol }: MarketRef): URL {
+  if (venue === 'okx') {
+    const url = new URL('https://www.okx.com/api/v5/market/ticker');
+    url.searchParams.set('instId', normalizeOkxSymbol(symbol, marketType));
+    return url;
+  }
+  const url = new URL(marketType === 'spot'
+    ? 'https://api.binance.com/api/v3/ticker/24hr'
+    : 'https://fapi.binance.com/fapi/v1/ticker/24hr');
+  url.searchParams.set('symbol', normalizeBinanceSymbol(symbol));
+  return url;
+}
+
+function parseQuote(market: MarketRef, payload: unknown, nowMs: number): MarketQuote {
+  const okx = market.venue === 'okx';
+  const row = okx && Array.isArray(payload) ? payload[0] : payload;
+  if (!row || typeof row !== 'object') throw upstream('Invalid ticker');
+  const ticker: Record<string, unknown> = row;
+  const optional = (value: unknown) => value == null || value === '' ? undefined : numeric(value);
+  const last = numeric(okx ? ticker.last : ticker.lastPrice);
+  const open = optional(okx ? ticker.open24h : ticker.openPrice);
+  const change = optional(ticker.priceChange) ?? (open == null ? undefined : last - open);
+  const changePercent = optional(ticker.priceChangePercent)
+    ?? (open && change != null ? change / open * 100 : undefined);
+  return MarketQuoteSchema.parse({
+    marketId: formatMarketId(market), market, last, open, change, changePercent,
+    high: optional(okx ? ticker.high24h : ticker.highPrice),
+    low: optional(okx ? ticker.low24h : ticker.lowPrice),
+    volume: optional(okx ? ticker.vol24h : ticker.volume),
+    timeMs: optional(okx ? ticker.ts : ticker.closeTime) ?? nowMs,
+  });
+}
+
+export function createExchangeClient({
   fetchImpl = fetch, now = Date.now, rateLimits,
 }: ExchangeOptions = {}) {
   const limiter = new VenueRateLimiter(rateLimits, now);
   const pages = new Map<string, Promise<unknown>>();
+  const controller = new AbortController();
 
   // Two distinct windows can share a REST page. Only the raw rows are
   // shared, since each caller still has its own clock and replay cutoff.
@@ -127,10 +173,11 @@ export function createExchangeFetcher({
     return page;
   }
 
-  async function loadPage(venue: Venue, url: URL): Promise<unknown> {
+  async function loadPage(venue: Venue, url: URL, signal = controller.signal): Promise<unknown> {
+    signal.throwIfAborted();
     limiter.acquire(venue);
     try {
-      const response = await fetchImpl(url.href, { redirect: 'error' });
+      const response = await fetchImpl(url.href, { redirect: 'error', signal });
       if (response.status === 429 || response.status === 418) {
         void response.body?.cancel().catch(() => {});
         limiter.onRateLimit(venue, response.headers.get('Retry-After'));
@@ -144,7 +191,7 @@ export function createExchangeFetcher({
           limiter.onRateLimit(venue, response.headers.get('Retry-After'));
         }
         if (!response.ok || payload.code !== '0' || !('data' in payload)) {
-          throw upstream('OKX candle request failed');
+          throw upstream('OKX market request failed');
         }
         return payload.data;
       }
@@ -152,11 +199,16 @@ export function createExchangeFetcher({
       return payload;
     } catch (error) {
       if (error instanceof JanusServiceError) throw error;
-      throw upstream(`Unable to load ${venue} candles`);
+      throw upstream(`Unable to load ${venue} market data`);
     }
   }
 
-  return async (req: GetBarsRequest, nowMs = now()): Promise<Bar[]> => {
+  async function fetchQuote(market: MarketRef, signal: AbortSignal): Promise<MarketQuote> {
+    const payload = await loadPage(market.venue, tickerUrl(market), signal);
+    return parseQuote(market, payload, now());
+  }
+
+  async function fetchBars(req: GetBarsRequest, nowMs = now()): Promise<Bar[]> {
     const effectiveNowMs = Math.min(req.asOfMs ?? nowMs, nowMs);
     let endMs = req.asOfMs == null ? req.toMs : Math.min(req.toMs ?? Infinity, effectiveNowMs);
     const { venue, marketType } = req.market;
@@ -184,5 +236,11 @@ export function createExchangeFetcher({
       endMs = oldest - 1;
     }
     return Array.from(byTime.values()).sort((a, b) => a.openMs - b.openMs);
-  };
+  }
+
+  return { fetchBars, fetchQuote, close: () => controller.abort() };
+}
+
+export function createExchangeFetcher(options: ExchangeOptions = {}) {
+  return createExchangeClient(options).fetchBars;
 }
