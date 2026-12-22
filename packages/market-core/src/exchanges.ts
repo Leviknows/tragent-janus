@@ -173,9 +173,11 @@ export function createExchangeClient({
     return page;
   }
 
-  async function loadPage(venue: Venue, url: URL, signal = controller.signal): Promise<unknown> {
+  async function loadPage(
+    venue: Venue, url: URL, signal = controller.signal, background = false,
+  ): Promise<unknown> {
     signal.throwIfAborted();
-    limiter.acquire(venue);
+    limiter.acquire(venue, background);
     try {
       const response = await fetchImpl(url.href, { redirect: 'error', signal });
       if (response.status === 429 || response.status === 418) {
@@ -204,7 +206,7 @@ export function createExchangeClient({
   }
 
   async function fetchQuote(market: MarketRef, signal: AbortSignal): Promise<MarketQuote> {
-    const payload = await loadPage(market.venue, tickerUrl(market), signal);
+    const payload = await loadPage(market.venue, tickerUrl(market), signal, true);
     return parseQuote(market, payload, now());
   }
 

@@ -8,7 +8,7 @@ export interface RateLimitConfig {
 
 export type RateLimits = Partial<Record<Venue, RateLimitConfig>>;
 
-function createBucket({ capacity = 10, refillRate = 5 }: RateLimitConfig = {}) {
+function createBucket({ capacity = 15, refillRate = 8 }: RateLimitConfig = {}) {
   if (!Number.isSafeInteger(capacity) || capacity < 1 || !Number.isFinite(refillRate) || refillRate < 0) {
     throw new JanusServiceError('INVALID_PARAMS', 'Invalid token bucket configuration', 400);
   }
@@ -27,15 +27,17 @@ export class VenueRateLimiter {
     this.buckets = { binance: createBucket(limits.binance), okx: createBucket(limits.okx) };
   }
 
-  acquire(venue: Venue): void {
+  acquire(venue: Venue, background = false): void {
     const bucket = this.buckets[venue];
     const now = Math.max(this.now(), bucket.updatedAt);
     if (now < bucket.cooldownUntil) throw rateLimited(venue, bucket.cooldownUntil - now);
     const refill = (now - bucket.updatedAt) * bucket.refillRate / 1000;
     bucket.tokens = Math.min(bucket.capacity, bucket.tokens + refill);
     bucket.updatedAt = now;
-    if (bucket.tokens < 1) {
-      throw rateLimited(venue, Math.ceil((1 - bucket.tokens) * 1000 / bucket.refillRate));
+    const reserve = background && bucket.capacity >= 6 ? 4 : 0;
+    const needed = 1 + reserve;
+    if (bucket.tokens < needed) {
+      throw rateLimited(venue, Math.ceil((needed - bucket.tokens) * 1000 / bucket.refillRate));
     }
     bucket.tokens--;
   }

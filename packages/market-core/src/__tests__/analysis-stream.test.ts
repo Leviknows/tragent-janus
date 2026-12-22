@@ -569,6 +569,24 @@ describe('quote polling', () => {
     await core.close();
   });
 
+  it('reserves foreground headroom so watchlist quote polling never starves bar loads', async () => {
+    const fetchImpl = vi.fn(async (url: string) => (
+      url.includes('/ticker/')
+        ? Response.json({ lastPrice: '100' })
+        : Response.json([row(start)])
+    ));
+    const core = createMarketCore({ fetchImpl, now: () => start });
+    const symbols = Array.from({ length: 12 }, (_, i) => ({ ...binance, symbol: `SYM${i}USDT` }));
+    const received: MarketQuote[][] = [];
+    core.subscribeQuotes(symbols, (quotes) => received.push(quotes));
+    await vi.advanceTimersByTimeAsync(0);
+    // Default capacity 15 with background reserve 4 caps background quotes at 11 tokens.
+    expect(received[0]).toHaveLength(11);
+    const snap = await core.getBars(query);
+    expect(snap.meta.barCount).toBe(1);
+    await core.close();
+  });
+
   it.each(['unsubscribe', 'close'])('aborts pending polls without overlapping or emitting after %s', async (action) => {
     const { fetchImpl, resolve } = pendingResponse();
     const core = createMarketCore({ fetchImpl });

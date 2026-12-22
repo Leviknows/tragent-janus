@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,7 +68,58 @@ const okxRows = makeOkxRows();
 
 const fetchImpl = async (input) => {
   const url = new URL(input);
+  if (url.hostname === 'api.binance.com' && url.pathname === '/api/v3/ticker/24hr') {
+    const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
+    const last = binanceRows.at(-1);
+    return Response.json({
+      symbol,
+      lastPrice: last[4],
+      openPrice: binanceRows[0][1],
+      highPrice: last[2],
+      lowPrice: last[3],
+      volume: last[5],
+      priceChange: '125.5',
+      priceChangePercent: '0.21',
+      closeTime: NOW_MS,
+    });
+  }
+  if (url.hostname === 'fapi.binance.com' && url.pathname === '/fapi/v1/ticker/24hr') {
+    const symbol = url.searchParams.get('symbol') ?? 'BTCUSDT';
+    const last = binanceRows.at(-1);
+    return Response.json({
+      symbol,
+      lastPrice: last[4],
+      openPrice: binanceRows[0][1],
+      highPrice: last[2],
+      lowPrice: last[3],
+      volume: last[5],
+      priceChange: '130.0',
+      priceChangePercent: '0.22',
+      closeTime: NOW_MS,
+    });
+  }
+  if (url.hostname === 'www.okx.com' && url.pathname === '/api/v5/market/ticker') {
+    const instId = url.searchParams.get('instId') ?? 'BTC-USDT';
+    const last = okxRows[0];
+    return Response.json({
+      code: '0',
+      data: [{
+        instId,
+        last: last[4],
+        open24h: okxRows.at(-1)[1],
+        high24h: last[2],
+        low24h: last[3],
+        vol24h: last[5],
+        ts: String(NOW_MS),
+      }],
+    });
+  }
   if (url.hostname === 'api.binance.com') {
+    const endTime = url.searchParams.has('endTime') ? Number(url.searchParams.get('endTime')) : Infinity;
+    const limit = Number(url.searchParams.get('limit') ?? 1000);
+    return Response.json(binanceRows.filter((row) => row[0] <= endTime).slice(-limit));
+  }
+  if (url.hostname === 'fapi.binance.com') {
     const endTime = url.searchParams.has('endTime') ? Number(url.searchParams.get('endTime')) : Infinity;
     const limit = Number(url.searchParams.get('limit') ?? 1000);
     return Response.json(binanceRows.filter((row) => row[0] <= endTime).slice(-limit));
@@ -83,6 +135,30 @@ const fetchImpl = async (input) => {
   return new Response('unexpected host', { status: 500 });
 };
 
+class MockUpstreamSocket extends EventEmitter {
+  readyState = 1;
+  constructor(url) {
+    super();
+    this.url = url;
+    mockSockets.push(this);
+    queueMicrotask(() => this.emit('open'));
+  }
+  send() {}
+  close() {
+    this.readyState = 3;
+    this.emit('close');
+  }
+  terminate() {
+    this.close();
+  }
+  pushJson(payload) {
+    this.emit('message', JSON.stringify(payload));
+  }
+}
+
+const mockSockets = [];
+const createWebSocket = (url) => new MockUpstreamSocket(url);
+
 function parseToolError(res) {
   assert.equal(res.isError, true, `expected isError=true, got ${JSON.stringify(res)}`);
   const textItem = res.content.find((c) => c.type === 'text');
@@ -90,7 +166,16 @@ function parseToolError(res) {
   return JSON.parse(textItem.text);
 }
 
-const marketCore = createMarketCore({ fetchImpl, now: () => NOW_MS });
+const marketCore = createMarketCore({
+  fetchImpl,
+  now: () => NOW_MS,
+  createWebSocket,
+  quotePollMs: 60_000,
+  rateLimits: {
+    binance: { capacity: 200, refillRate: 100 },
+    okx: { capacity: 200, refillRate: 100 },
+  },
+});
 const workbenchHub = createWorkbenchHub({ marketCore });
 const server = createJanusMcpServer({ marketCore, workbench: workbenchHub });
 const client = new Client({ name: 'janus-m2-e2e', version: '0.1.0' });
@@ -431,21 +516,155 @@ try {
     'private owner sketch must still exist after public capture_chart',
   );
 
+  // 13. M3: Single native TradeCanvas toolbar (no custom #topbar, native toolbar buttons present)
+  const toolbarAudit = await page.evaluate(() => ({
+    hasCustomTopbar: Boolean(document.getElementById('topbar')),
+    hasLayoutBtn: Boolean(document.querySelector('[data-host-button="janus-layout"]')),
+    hasStudiesBtn: Boolean(document.querySelector('[data-host-button="janus-studies"]')),
+    hasReplayBtn: Boolean(document.querySelector('[data-host-button="janus-replay"]')),
+    hasLookBtn: Boolean(document.querySelector('[data-host-button="janus-look"]')),
+    hasBridgeBtn: Boolean(document.querySelector('[data-host-button="janus-bridge"]')),
+    hasSnapshotStatus: Boolean(document.querySelector('[data-host-item="janus-snapshot"]')),
+  }));
+  assert.equal(toolbarAudit.hasCustomTopbar, false, 'legacy #topbar must be removed');
+  assert.equal(toolbarAudit.hasLayoutBtn, true, 'expected native janus-layout toolbar button');
+  assert.equal(toolbarAudit.hasStudiesBtn, true, 'expected native janus-studies toolbar button');
+  assert.equal(toolbarAudit.hasReplayBtn, true, 'expected native janus-replay toolbar button');
+  assert.equal(toolbarAudit.hasLookBtn, true, 'expected native janus-look toolbar button');
+  assert.equal(toolbarAudit.hasBridgeBtn, true, 'expected native janus-bridge toolbar button');
+  assert.equal(toolbarAudit.hasSnapshotStatus, true, 'expected native janus-snapshot status item');
+
+  // 14. M3: Multi-chart grid layout switch (1x1 -> 1x2 -> 1x1)
+  const initialLayout = await page.evaluate(() => window.__JANUS_WORKBENCH__.getGridLayout());
+  assert.equal(initialLayout, '1x1');
+  await page.evaluate(() => window.__JANUS_WORKBENCH__.setGridLayout('1x2'));
+  await page.waitForTimeout(300);
+  const splitLayout = await page.evaluate(() => window.__JANUS_WORKBENCH__.getGridLayout());
+  assert.equal(splitLayout, '1x2');
+  await page.screenshot({ path: path.join(outDir, 'workbench-grid-1x2.png'), fullPage: false });
+  await page.evaluate(() => window.__JANUS_WORKBENCH__.setGridLayout('1x1'));
+  await page.waitForTimeout(250);
+  assert.equal(await page.evaluate(() => window.__JANUS_WORKBENCH__.getGridLayout()), '1x1');
+
+  // 15. M3: Live WS bar tick flows mock WS -> market-core -> 127.0.0.1 WS -> Chrome UI, ignored in replay
+  await page.waitForFunction(() => window.__JANUS_WORKBENCH__.getStreamState() === 'connected', {
+    timeout: 5_000,
+  });
+  const liveBefore = await page.evaluate(() => window.__JANUS_WORKBENCH__.getState());
+  const btcSocket = [...mockSockets].reverse().find((s) => s.url.includes('btcusdt@kline_1h') && s.readyState === 1);
+  assert.ok(btcSocket, 'expected active mock upstream WS for btcusdt@kline_1h');
+  const lastLiveBar = liveBefore.bars.at(-1);
+  const tickedClose = Number((lastLiveBar.close + 25).toFixed(2));
+  btcSocket.pushJson({
+    e: 'kline',
+    s: 'BTCUSDT',
+    k: {
+      t: lastLiveBar.openMs,
+      T: lastLiveBar.closeMs - 1,
+      s: 'BTCUSDT',
+      i: '1h',
+      o: String(lastLiveBar.open),
+      h: String(Math.max(lastLiveBar.high, tickedClose)),
+      l: String(Math.min(lastLiveBar.low, tickedClose)),
+      c: String(tickedClose),
+      v: String(lastLiveBar.volume + 5),
+      x: false,
+    },
+  });
+  await page.waitForFunction(
+    (expected) => window.__JANUS_WORKBENCH__.getState().bars.at(-1)?.close === expected,
+    tickedClose,
+    { timeout: 5_000 },
+  );
+  const liveAfter = await page.evaluate(() => window.__JANUS_WORKBENCH__.getState());
+  assert.notEqual(liveAfter.snapshotVersion, liveBefore.snapshotVersion, 'live tick must advance snapshotVersion');
+
+  // Verify MCP get_snapshot hits the live-ticked snapshotVersion from cache
+  const cachedLiveSnap = await client.callTool({
+    name: 'get_snapshot',
+    arguments: { snapshotVersion: liveAfter.snapshotVersion },
+  });
+  assert.ok(!cachedLiveSnap.isError, 'live-ticked snapshotVersion must exist in market-core cache');
+  assert.equal(cachedLiveSnap.structuredContent.bars.at(-1).close, tickedClose);
+
+  // Enter replay and ensure an incoming WS tick is strictly dropped
+  const replayCheck = await client.callTool({
+    name: 'replay_to',
+    arguments: { asOfMs: midBar150Ms },
+  });
+  assert.ok(!replayCheck.isError);
+  await page.waitForTimeout(250);
+  const replayVersionBeforeTick = await page.evaluate(() => window.__JANUS_WORKBENCH__.getState().snapshotVersion);
+  const droppedClose = Number((tickedClose + 999).toFixed(2));
+  btcSocket.pushJson({
+    e: 'kline',
+    s: 'BTCUSDT',
+    k: {
+      t: lastLiveBar.openMs,
+      T: lastLiveBar.closeMs - 1,
+      s: 'BTCUSDT',
+      i: '1h',
+      o: String(lastLiveBar.open),
+      h: String(Math.max(lastLiveBar.high, droppedClose)),
+      l: String(lastLiveBar.low),
+      c: String(droppedClose),
+      v: String(lastLiveBar.volume + 50),
+      x: false,
+    },
+  });
+  await page.waitForTimeout(200);
+  assert.equal(
+    await page.evaluate(() => window.__JANUS_WORKBENCH__.getState().snapshotVersion),
+    replayVersionBeforeTick,
+    'live ticks must be ignored during replay',
+  );
+
+  // 16. M3: MCP tool #14 get_market_analysis parity & anti-lookahead
+  const analysisRes = await client.callTool({
+    name: 'get_market_analysis',
+    arguments: {
+      market: { venue: 'binance', marketType: 'spot', symbol: 'BTCUSDT' },
+      timeframe: '1h',
+      asOfMs: midBar150Ms,
+      limit: 220,
+    },
+  });
+  assert.ok(!analysisRes.isError, `get_market_analysis failed: ${JSON.stringify(analysisRes)}`);
+  const analysis = analysisRes.structuredContent;
+  assert.equal(analysis.meta.hasUnclosedTail, false);
+  assert.ok((analysis.candlePatterns ?? []).every((h) => h.openMs < midBar150Ms));
+  assert.ok((analysis.fairValueGaps ?? []).every((g) => g.formedOpenMs < midBar150Ms));
+  assert.ok((analysis.orderBlocks ?? []).every((ob) => ob.formedOpenMs < midBar150Ms));
+  assert.ok((analysis.divergences ?? []).every((d) => d.confirmedOpenMs < midBar150Ms));
+  assert.ok((analysis.sessionVolumeProfiles ?? []).every((p) => p.endOpenMs < midBar150Ms));
+
+  // Restore live mode cleanly
+  await client.callTool({ name: 'exit_replay', arguments: {} });
+  await page.waitForTimeout(250);
+
   // Redline checks
   assert.deepEqual(nonLoopbackRequests, [], `non-loopback requests detected: ${nonLoopbackRequests.join(', ')}`);
   assert.deepEqual(pageErrors, [], `uncaught page errors: ${pageErrors.join(' | ')}`);
 
   const summary = {
     passed: true,
-    assertions: 12,
+    assertions: 16,
     viteOrigin,
     bridgeUrl: bridge.wsUrl,
-    snapshotVersion: setMarketData.snapshotVersion,
+    snapshotVersion: liveAfter.snapshotVersion,
     gaps: directBars.meta.gaps,
     liveBarCount: directBars.meta.barCount,
     replayBarCount: uiReplayState.barCount,
     replayLastCloseMs: uiReplayState.bars.at(-1).closeMs,
     replayCutoffMs: midBar150Ms,
+    toolbarAudit,
+    analysisCounts: {
+      candlePatterns: analysis.candlePatterns?.length ?? 0,
+      fairValueGaps: analysis.fairValueGaps?.length ?? 0,
+      orderBlocks: analysis.orderBlocks?.length ?? 0,
+      divergences: analysis.divergences?.length ?? 0,
+      sessionVolumeProfiles: analysis.sessionVolumeProfiles?.length ?? 0,
+    },
     capturedPngBytes: pngBytes.length,
     capturedDimensions: {
       width: capRes.structuredContent.width,
