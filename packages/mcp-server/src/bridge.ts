@@ -2,7 +2,9 @@ import { once } from 'node:events';
 import {
   createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse,
 } from 'node:http';
-import { JanusServiceError, type MarketCoreService } from '@tragent-janus/protocol';
+import {
+  JanusServiceError, WorkbenchRegisterParamsSchema, type MarketCoreService,
+} from '@tragent-janus/protocol';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { readMarket } from './reads.js';
@@ -15,11 +17,13 @@ import {
   safeJsonError,
   verifyTokenConstantTime,
 } from './security.js';
+import { workbenchDisconnected, type WorkbenchHub } from './workbenchHub.js';
 
 const MAX_BYTES = 1_048_576;
 
 export interface LoopbackBridgeOptions {
   marketCore: MarketCoreService;
+  workbenchHub?: WorkbenchHub;
   host?: string;
   port?: number;
   token?: string;
@@ -27,6 +31,7 @@ export interface LoopbackBridgeOptions {
 }
 
 export interface LoopbackBridge {
+  workbenchHub?: WorkbenchHub;
   host: '127.0.0.1';
   port: number;
   url: string;
@@ -111,18 +116,48 @@ const MessageSchema = z.object({
   params: z.unknown().optional(),
 });
 
-function handleSocket(ws: WebSocket, core: MarketCoreService) {
+interface WorkbenchConnection {
+  hub: WorkbenchHub;
+  socket?: WebSocket;
+}
+
+function handleSocket(ws: WebSocket, core: MarketCoreService, workbench?: WorkbenchConnection) {
+  let clientId: string | undefined;
+  ws.on('close', () => {
+    // A reconnect may reuse the same clientId before the old socket closes.
+    if (workbench?.socket === ws && clientId) {
+      workbench.socket = undefined;
+      workbench.hub.detachClient(clientId);
+    }
+  });
   // ws initiates a protocol close on frame errors (including maxPayload).
   ws.on('error', () => ws.close());
   ws.on('message', async data => {
     let id: string | number | null = null;
     let reply: string;
     try {
-      const message = MessageSchema.parse(parseJson(data.toString()));
+      const parsed = parseJson(data.toString());
+      if (parsed && typeof parsed === 'object' && 'type' in parsed && parsed.type === 'command_result') {
+        if (workbench?.socket === ws) workbench.hub.handleCommandResult(parsed);
+        return;
+      }
+      const message = MessageSchema.parse(parsed);
       id = message.id;
-      const result = message.method === 'ping'
-        ? { pong: true }
-        : await readMarket(core, message.method, message.params);
+      let result: unknown;
+      if (message.method === 'workbench_register') {
+        const params = WorkbenchRegisterParamsSchema.parse(message.params);
+        if (!workbench) throw workbenchDisconnected();
+        workbench.hub.attachClient(params.clientId, text => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(text);
+        }, params.capabilities);
+        workbench.socket = ws;
+        clientId = params.clientId;
+        result = { registered: true, clientId };
+      } else {
+        result = message.method === 'ping'
+          ? { pong: true }
+          : await readMarket(core, message.method, message.params);
+      }
       reply = JSON.stringify({ id, ok: true, result });
     } catch (err) {
       reply = JSON.stringify({ id, ok: false, error: safeJsonError(err).body.error });
@@ -158,7 +193,7 @@ async function listen(server: Server, host: string, port: number): Promise<numbe
 }
 
 export function createLoopbackBridge({
-  marketCore, host = '127.0.0.1', port = 0, token = generatePairingToken(), allowedOrigins = [],
+  marketCore, workbenchHub, host = '127.0.0.1', port = 0, token = generatePairingToken(), allowedOrigins = [],
 }: LoopbackBridgeOptions): Promise<LoopbackBridge> {
   assertLoopbackHost(host);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -193,6 +228,7 @@ export function createLoopbackBridge({
     });
 
     const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BYTES });
+    const workbench = workbenchHub && { hub: workbenchHub };
     server.on('upgrade', (req, socket, head) => {
       try {
         checkOrigin(req, boundPort, allowedOrigins);
@@ -202,7 +238,7 @@ export function createLoopbackBridge({
         }
         const query = new URLSearchParams(target.slice('/ws'.length));
         requireToken(req, token, query.get('token'));
-        sockets.handleUpgrade(req, socket, head, ws => handleSocket(ws, marketCore));
+        sockets.handleUpgrade(req, socket, head, ws => handleSocket(ws, marketCore, workbench));
       } catch (err) {
         const { statusCode } = safeJsonError(err);
         socket.on('error', () => socket.destroy());
@@ -216,7 +252,7 @@ export function createLoopbackBridge({
     let closing: Promise<void> | undefined;
     const authority = `${host}:${boundPort}`;
     return {
-      host, port: boundPort, token,
+      host, port: boundPort, token, workbenchHub,
       url: `http://${authority}`,
       wsUrl: `ws://${authority}/ws`,
       close: () => closing ??= shutdown(server, sockets),

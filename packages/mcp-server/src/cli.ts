@@ -4,6 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { MarketCoreService } from '@tragent-janus/protocol';
 import { createLoopbackBridge, type LoopbackBridge } from './bridge.js';
 import { startStdioMcpServer } from './mcp.js';
+import { createWorkbenchHub } from './workbenchHub.js';
 
 async function loadMarketCore(): Promise<MarketCoreService> {
   const modName = '@tragent-janus/market-core';
@@ -39,6 +40,7 @@ async function main() {
   }
 
   const marketCore = await loadMarketCore();
+  const workbenchHub = createWorkbenchHub({ marketCore });
   let bridge: LoopbackBridge | undefined;
   let server: McpServer | undefined;
   try {
@@ -49,13 +51,14 @@ async function main() {
         .filter(Boolean);
       bridge = await createLoopbackBridge({
         marketCore,
+        workbenchHub,
         port: Number(port),
         token: process.env.JANUS_BRIDGE_TOKEN,
         allowedOrigins,
       });
       process.stderr.write(`Janus bridge ${bridge.url} (${bridge.wsUrl})\nPairing token: ${bridge.token}\n`);
     }
-    server = await startStdioMcpServer({ marketCore });
+    server = await startStdioMcpServer({ marketCore, workbench: workbenchHub });
     await waitForShutdown(server);
   } finally {
     try {
