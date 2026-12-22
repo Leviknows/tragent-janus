@@ -1,18 +1,33 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import {
+  CaptureChartRequestSchema,
+  CaptureChartResponseSchema,
+  DrawRequestSchema,
+  ExitReplayRequestSchema,
   GetBarsRequestSchema,
   GetIndicatorsBySnapshotRequestSchema,
+  GetViewportSnapshotRequestSchema,
   InspectAsOfRequestSchema,
+  JanusServiceError,
+  RemoveDrawingRequestSchema,
+  ReplayToRequestSchema,
+  SetMarketRequestSchema,
+  SetMarksRequestSchema,
   SnapshotVersionSchema,
+  UpdateDrawingRequestSchema,
   type MarketCoreService,
+  type WorkbenchController,
 } from '@tragent-janus/protocol';
 import { z } from 'zod';
 import { readMarket, SnapshotRequestSchema } from './reads.js';
 import { safeJsonError } from './security.js';
+import { workbenchDisconnected } from './workbenchHub.js';
 
 export interface JanusMcpServerOptions {
   marketCore: MarketCoreService;
+  workbench?: WorkbenchController;
   name?: string;
   version?: string;
 }
@@ -23,7 +38,7 @@ const indicatorInput = GetBarsRequestSchema.partial().extend({
   snapshotVersion: SnapshotVersionSchema.optional(),
 });
 
-const tools = {
+const marketTools = {
   get_bars: {
     description: 'Read a versioned bar snapshot for a market and timeframe.',
     schema: GetBarsRequestSchema,
@@ -42,21 +57,47 @@ const tools = {
   },
 };
 
+const read = { readOnlyHint: true };
+const write = { readOnlyHint: false, openWorldHint: false, destructiveHint: false };
+// Owner privileges are local to the workbench, never granted by MCP arguments.
+const caller = z.enum(['agent', 'mcp']).default('mcp');
+
+function captureResult(data: unknown): CallToolResult {
+  const image = CaptureChartResponseSchema.parse(data);
+  const { format, mimeType, snapshotVersion, width, height } = image;
+  const match = /^data:(image\/(?:png|webp));base64,(.+)$/.exec(image.dataUrl);
+  if (!match?.[2] || match[1] !== mimeType || mimeType !== `image/${format}`
+    || !z.base64().safeParse(match[2]).success) {
+    throw new JanusServiceError('UPSTREAM_ERROR', 'Invalid workbench image data URL', 502);
+  }
+  return {
+    content: [
+      { type: 'text', text: JSON.stringify({ format, mimeType, snapshotVersion, width, height }) },
+      { type: 'image', data: match[2], mimeType },
+    ],
+    structuredContent: image,
+  };
+}
+
 export function createJanusMcpServer({
-  marketCore, name = 'tragent-janus-mcp', version = '0.1.0',
+  marketCore, workbench, name = 'tragent-janus-mcp', version = '0.1.0',
 }: JanusMcpServerOptions): McpServer {
   const server = new McpServer({ name, version });
-  for (const [method, { schema, description }] of Object.entries(tools)) {
+  function register(
+    method: string, description: string, schema: z.ZodType, annotations: ToolAnnotations,
+    run: (input: unknown) => Promise<Record<string, unknown>>,
+  ) {
     // SDK 1.32 turns pre-handler Zod failures into plain text. Publish the schema
-    // for tools/list and let readMarket parse the original arguments inside try.
+    // for tools/list and validate the original arguments inside try.
     const jsonSchema = z.toJSONSchema(schema, { target: 'draft-7', io: 'input' });
     server.registerTool(method, {
       description,
       inputSchema: z.looseObject({}).meta(jsonSchema),
-      annotations: { readOnlyHint: true },
+      annotations,
     }, async params => {
       try {
-        const data = await readMarket(marketCore, method, params);
+        const data = await run(params);
+        if (method === 'capture_chart') return captureResult(data);
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
       } catch (err) {
         const text = JSON.stringify(safeJsonError(err).body);
@@ -64,6 +105,40 @@ export function createJanusMcpServer({
       }
     });
   }
+
+  for (const [method, { schema, description }] of Object.entries(marketTools)) {
+    register(method, description, schema, read, input => readMarket(marketCore, method, input));
+  }
+
+  function registerWorkbench<T>(
+    method: string, description: string, schema: z.ZodType<T>, annotations: ToolAnnotations,
+    run: (controller: WorkbenchController, request: T) => Promise<Record<string, unknown>>,
+  ) {
+    register(method, description, schema, annotations, input => {
+      if (!workbench?.isConnected()) throw workbenchDisconnected();
+      return run(workbench, schema.parse(input));
+    });
+  }
+
+  registerWorkbench('get_viewport_snapshot', 'Read the visible chart, public drawings and optional bars.',
+    GetViewportSnapshotRequestSchema, read, (wb, req) => wb.getViewportSnapshot(req));
+  registerWorkbench('capture_chart', 'Capture the active chart as a PNG or WebP image.',
+    CaptureChartRequestSchema, read, (wb, req) => wb.captureChart(req));
+  registerWorkbench('set_market', 'Load live bars and canonical indicators into the chart.',
+    SetMarketRequestSchema, write, (wb, req) => wb.setMarket(req));
+  registerWorkbench('draw', 'Add a drawing to the active chart.',
+    DrawRequestSchema, write, (wb, req) => wb.draw(req));
+  registerWorkbench('update_drawing', 'Patch a public drawing by ID.',
+    UpdateDrawingRequestSchema.extend({ caller }), write, (wb, req) => wb.updateDrawing(req));
+  registerWorkbench('remove_drawing', 'Remove a public drawing by ID.',
+    RemoveDrawingRequestSchema.extend({ caller }), { ...write, destructiveHint: true },
+    (wb, req) => wb.removeDrawing(req));
+  registerWorkbench('set_marks', 'Replace or append chart price lines and event marks.',
+    SetMarksRequestSchema, write, (wb, req) => wb.setMarks(req));
+  registerWorkbench('replay_to', 'Rewind the active market to closed bars at an asOfMs cutoff.',
+    ReplayToRequestSchema, write, (wb, req) => wb.replayTo(req));
+  registerWorkbench('exit_replay', 'Restore live bars and canonical indicators on the active chart.',
+    ExitReplayRequestSchema, write, (wb, req) => wb.exitReplay(req));
   return server;
 }
 

@@ -234,6 +234,7 @@ describe('M1 end-to-end closed loop (market-core + mcp-server)', () => {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, JANUS_BRIDGE_ALLOWED_ORIGINS: 'http://127.0.0.1:5179' },
     });
+    onTestFinished(() => { if (!child.killed) child.kill('SIGTERM'); });
 
     const stdoutLines: string[] = [];
     let stderrText = '';
@@ -253,7 +254,7 @@ describe('M1 end-to-end closed loop (market-core + mcp-server)', () => {
       child.stderr.on('data', (chunk: string) => {
         stderrText += chunk;
         const match = /Janus bridge (http:\/\/127\.0\.0\.1:\d+)/.exec(stderrText);
-        if (match?.[1]) {
+        if (match?.[1] && /Pairing token: \S+\n/.test(stderrText)) {
           clearTimeout(timer);
           resolve(match[1]);
         }
@@ -290,11 +291,7 @@ describe('M1 end-to-end closed loop (market-core + mcp-server)', () => {
       JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n',
     );
 
-    const deadline = Date.now() + 5_000;
-    while (stdoutLines.length < 2 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    expect(stdoutLines.length).toBeGreaterThanOrEqual(2);
+    await vi.waitFor(() => expect(stdoutLines).toHaveLength(2), { timeout: 5_000 });
     const parsedFrames = stdoutLines.map((line) => JSON.parse(line) as { id?: number; result?: { tools?: { name: string }[] } });
     const toolsFrame = parsedFrames.find((f) => f.id === 2);
     expect(toolsFrame?.result?.tools?.map((t) => t.name)).toEqual([
@@ -302,7 +299,35 @@ describe('M1 end-to-end closed loop (market-core + mcp-server)', () => {
       'get_snapshot',
       'get_indicators',
       'inspect_as_of',
+      'get_viewport_snapshot',
+      'capture_chart',
+      'set_market',
+      'draw',
+      'update_drawing',
+      'remove_drawing',
+      'set_marks',
+      'replay_to',
+      'exit_replay',
     ]);
+
+    // The stdio tool and the WebSocket must share the same hub in the built CLI.
+    const token = /Pairing token: (\S+)/.exec(stderrText)?.[1];
+    const ws = new WebSocket(bridgeUrl.replace('http:', 'ws:') + '/ws', { headers: { 'X-Janus-Token': token } });
+    onTestFinished(() => ws.terminate());
+    await once(ws, 'open');
+    expect(await wsRpc(ws, 1, 'workbench_register', { clientId: 'cli-test' }))
+      .toEqual({ registered: true, clientId: 'cli-test' });
+    const command = once(ws, 'message');
+    child.stdin.write(JSON.stringify({
+      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'set_marks', arguments: {} },
+    }) + '\n');
+    const [raw] = await command;
+    const frame = JSON.parse(raw.toString());
+    expect(frame).toMatchObject({ type: 'command', command: 'set_marks', payload: { replace: true } });
+    const result = { priceLineCount: 0, markCount: 0 };
+    ws.send(JSON.stringify({ type: 'command_result', commandId: frame.commandId, ok: true, result }));
+    await vi.waitFor(() => expect(stdoutLines).toHaveLength(3));
+    expect(JSON.parse(stdoutLines[2]!)).toMatchObject({ id: 3, result: { structuredContent: result } });
 
     const exitPromise = once(child, 'exit');
     child.kill('SIGTERM');

@@ -188,13 +188,33 @@ describe('loopback security', () => {
 });
 
 describe('stdio MCP tools over the SDK transport', () => {
-  it('lists only four read-only tools and advertises both indicator inputs', async () => {
+  it('lists six reads and seven workbench writes without trading tools or owner privileges', async () => {
     const client = await connectMcp();
     const { tools } = await client.listTools();
-    expect(tools.map(tool => tool.name)).toEqual([
+    const names = tools.map(tool => tool.name);
+    const readOnly = [
       'get_bars', 'get_snapshot', 'get_indicators', 'inspect_as_of',
+      'get_viewport_snapshot', 'capture_chart',
+    ];
+    expect(names).toEqual([
+      ...readOnly, 'set_market', 'draw', 'update_drawing', 'remove_drawing',
+      'set_marks', 'replay_to', 'exit_replay',
     ]);
-    for (const tool of tools) expect(tool.annotations?.readOnlyHint).toBe(true);
+    for (const trading of ['place_order', 'buy', 'sell', 'cancel_order', 'get_balance']) {
+      expect(names).not.toContain(trading);
+    }
+    for (const tool of tools) {
+      if (readOnly.includes(tool.name)) {
+        expect(tool.annotations?.readOnlyHint).toBe(true);
+      } else {
+        expect(tool.annotations).toMatchObject({
+          readOnlyHint: false, openWorldHint: false, destructiveHint: tool.name === 'remove_drawing',
+        });
+      }
+      if (tool.name === 'update_drawing' || tool.name === 'remove_drawing') {
+        expect(tool.inputSchema.properties?.caller).toMatchObject({ enum: ['agent', 'mcp'] });
+      }
+    }
     expect(tools[2]?.inputSchema).toMatchObject({
       type: 'object',
       required: ['indicators'],
@@ -213,6 +233,18 @@ describe('stdio MCP tools over the SDK transport', () => {
     expect(response.isError).toBeFalsy();
     expect(response.structuredContent).toEqual(expected);
     expect(response.content).toEqual([{ type: 'text', text: JSON.stringify(expected) }]);
+  });
+
+  it('returns JSON WORKBENCH_DISCONNECTED errors for all nine tools without a controller', async () => {
+    const client = await connectMcp();
+    const { tools } = await client.listTools();
+    for (const { name } of tools.slice(4)) {
+      const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: {} }));
+      expect(result.isError).toBe(true);
+      const [item] = result.content;
+      if (item?.type !== 'text') throw new Error('Expected a text error');
+      expect(JSON.parse(item.text)).toMatchObject({ error: { code: 'WORKBENCH_DISCONNECTED' } });
+    }
   });
 
   it.each([
@@ -352,19 +384,35 @@ describe('HTTP bridge', () => {
     const bridge = await startBridge();
     const headers = { 'X-Janus-Token': bridge.token };
     const body = 'é'.repeat(524_289);
-    for (const extra of [
-      { 'Content-Length': String(Buffer.byteLength(body)) }, { 'Transfer-Encoding': 'chunked' },
+    // An oversized Content-Length must be rejected on headers alone. Uploading
+    // the body races the server's Connection: close and can raise EPIPE.
+    const path = '/api/v1/bars';
+    for (const res of [
+      await http(bridge, path, { ...headers, 'Content-Length': String(Buffer.byteLength(body)) }, ''),
+      await http(bridge, path, { ...headers, 'Transfer-Encoding': 'chunked' }, body),
     ]) {
-      const res = await http(bridge, '/api/v1/bars', { ...headers, ...extra }, body);
       expect(res.status).toBe(413);
+      expect(res.body.error.code).toBe('INVALID_PARAMS');
     }
     const exact = JSON.stringify(query).padEnd(1_048_576);
-    expect((await http(bridge, '/api/v1/bars', headers, exact)).body).toEqual(snapshot);
+    expect((await http(bridge, path, headers, exact)).body).toEqual(snapshot);
     expect((await http(bridge, '/health')).status).toBe(200);
   });
 });
 
 describe('WebSocket bridge', () => {
+  it('validates workbench registration and reports when no hub is configured', async () => {
+    const { wsUrl, token } = await startBridge();
+    const ws = await connectWs(wsUrl, { 'X-Janus-Token': token });
+    const method = 'workbench_register';
+    expect(await rpc(ws, { id: 1, method, params: { clientId: '' } })).toMatchObject({
+      id: 1, ok: false, error: { code: 'INVALID_PARAMS' },
+    });
+    expect(await rpc(ws, { id: 2, method, params: { clientId: 'chart' } })).toMatchObject({
+      id: 2, ok: false, error: { code: 'WORKBENCH_DISCONNECTED' },
+    });
+  });
+
   it('rejects untrusted authorities, origins, credentials and wrong upgrade paths', async () => {
     const { wsUrl, token } = await startBridge();
     const auth = { 'X-Janus-Token': token };
