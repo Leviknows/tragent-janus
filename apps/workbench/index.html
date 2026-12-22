@@ -6,12 +6,16 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="dark" />
     <title>Janus · 图表工作台</title>
-    <link rel="icon" href="data:," />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23b6aeff' d='M3 3h10v12l-5 5V8H3z'/%3E%3Cpath fill='%23786de1' d='M21 21H11l5-5V4l5-1z'/%3E%3C/svg%3E"
+    />
   </head>
   <body>
     <header id="topbar">
       <div class="brand">
-        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
           <path fill="#b6aeff" d="M3 3h10v12l-5 5V8H3z"/>
           <path fill="#786de1" d="M21 21H11l5-5V4l5-1z"/>
         </svg>
@@ -19,7 +23,7 @@
       </div>
       <button id="bridge-status" popovertarget="bridge" aria-label="本机桥连接设置" title="本机桥连接设置">
         <i class="dot"></i><span id="status-label">离线演示</span>
-        <svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
       </button>
       <form id="market-form" class="group">
         <select id="venue" aria-label="交易所">
@@ -28,7 +32,15 @@
         <select id="market-type" aria-label="市场类型">
           <option value="spot">现货</option><option value="perp">永续</option>
         </select>
-        <input id="symbol" aria-label="交易对" value="BTCUSDT" maxlength="64" required spellcheck="false" autocomplete="off" />
+        <input id="symbol" list="symbol-presets" aria-label="交易对" value="BTCUSDT" maxlength="64" required spellcheck="false" autocomplete="off" />
+        <datalist id="symbol-presets">
+          <option value="BTCUSDT"></option>
+          <option value="ETHUSDT"></option>
+          <option value="SOLUSDT"></option>
+          <option value="BNBUSDT"></option>
+          <option value="XRPUSDT"></option>
+          <option value="DOGEUSDT"></option>
+        </datalist>
         <select id="timeframe" aria-label="周期">
           <option>1m</option><option>5m</option><option>15m</option>
           <option selected>1h</option><option>4h</option><option>1d</option>
@@ -38,19 +50,25 @@
       <div id="indicators" class="group" role="group" aria-label="后端指标"></div>
       <div class="group actions">
         <button id="replay" popovertarget="replay-popup" aria-label="选择回放时间" title="选择回放时间">
-          <svg viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7.3 7.3 0 1 1 1 6M10 6v4l3 2"/></svg>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v5h5M3 8a7.3 7.3 0 1 1 1 6M10 6v4l3 2"/></svg>
           <span id="replay-badge">回放</span>
+        </button>
+        <button id="step-back" hidden aria-label="后退一根" title="后退一根 K 线">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 5 7.5 10l5 5"/></svg>
+        </button>
+        <button id="step-forward" hidden aria-label="前进一根" title="前进一根 K 线">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5l5 5-5 5"/></svg>
         </button>
         <button id="exit-replay" hidden>退出回放</button>
         <button id="private" aria-pressed="false" title="新绘图仅自己可见">
-          <svg viewBox="0 0 20 20"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V6a3 3 0 1 1 6 0v2m-3 4v1"/></svg>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V6a3 3 0 1 1 6 0v2m-3 4v1"/></svg>
           私密草图
         </button>
         <button id="export" aria-label="导出绘图 JSON" title="导出绘图 JSON（包含私密草图）">
-          <svg viewBox="0 0 20 20"><path d="M10 2v10m-4-4 4 4 4-4M3 12v4q0 1 1 1h12q1 0 1-1v-4"/></svg>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 12v4q0 1 1 1h12q1 0 1-1v-4"/></svg>
         </button>
         <button id="import" aria-label="导入绘图 JSON" title="导入绘图 JSON">
-          <svg viewBox="0 0 20 20"><path d="M10 12V2m-4 4 4-4 4 4M3 12v4q0 1 1 1h12q1 0 1-1v-4"/></svg>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 12V2m-4 4 4-4 4 4M3 12v4q0 1 1 1h12q1 0 1-1v-4"/></svg>
         </button>
         <input id="file" type="file" accept=".json,application/json" hidden />
         <select id="renderer" aria-label="渲染器">
@@ -69,6 +87,11 @@
     </form>
     <form id="replay-popup" popover>
       <strong>回放到指定时间</strong>
+      <div class="preset-row" role="group" aria-label="快捷倒退">
+        <button type="button" data-rewind-bars="12">倒退 12 根</button>
+        <button type="button" data-rewind-bars="24">倒退 24 根</button>
+        <button type="button" data-rewind-bars="50">倒退 50 根</button>
+      </div>
       <label>截止时间（UTC）<input id="cutoff" type="datetime-local" step="1" required /></label>
       <button type="submit">开始回放</button>
     </form>
@@ -76,21 +99,35 @@
       <h2>工作台状态</h2>
       <dl>
         <dt>本机桥</dt><dd id="connection"></dd>
+        <dt>当前行情</dt><dd id="active-market">—</dd>
+        <dt>K 线 / 状态</dt><dd id="bar-status">—</dd>
         <dt>快照版本</dt>
         <dd>
           <code id="version"></code>
           <button id="copy" aria-label="复制快照版本" title="复制完整快照版本">
-            <svg viewBox="0 0 20 20"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 4V3H3v9h1"/></svg>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 4V3H3v9h1"/></svg>
           </button>
         </dd>
         <dt>后端指标</dt><dd id="active-studies"></dd>
       </dl>
-      <h2>绘图</h2>
-      <dl>
-        <dt>公开</dt><dd id="public-count"></dd>
-        <dt>私密</dt><dd id="private-count"></dd>
-      </dl>
-      <div id="janus-external-panel-mount"></div>
+      <div class="panel-section">
+        <div class="section-head">
+          <h2>绘图归属与隔离</h2>
+          <span class="count-pills">
+            公开 <strong id="public-count">0</strong> · 私密 <strong id="private-count">0</strong>
+          </span>
+        </div>
+        <ul id="drawing-list" class="drawing-list"></ul>
+        <p id="drawing-empty" class="muted-note">暂无绘图，可使用左侧画线工具或 MCP 工具添加。</p>
+      </div>
+      <div class="panel-section">
+        <h2>外部面板插槽</h2>
+        <div class="slot-card">
+          <div class="slot-title">外部面板插槽 · 零交易耦合</div>
+          <p class="muted-note">MCP 13 工具就绪 · 可挂载外部 AI 对话或策略视图</p>
+          <div id="janus-external-panel-mount"></div>
+        </div>
+      </div>
     </section>
     <div id="notice" role="status" popover="manual"></div>
     <script type="module" src="/src/main.ts"></script>

@@ -8,6 +8,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
+    "dev": "node apps/workbench/scripts/dev-preview.mjs",
     "build": "pnpm -r --filter '@tragent-janus/*' build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",

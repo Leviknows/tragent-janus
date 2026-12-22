@@ -1,9 +1,9 @@
 import './styles.css';
 import { TradeCanvasAdapter, checkCanonicalSeries } from '@tragent-janus/adapter-tradecanvas';
 import {
-  CanonicalIndicatorRequestSchema, JanusServiceError, MarketRefSchema, TimeframeSchema,
+  CanonicalIndicatorRequestSchema, JanusServiceError, MarketRefSchema, TIMEFRAME_MS, TimeframeSchema,
   type ApplyMarketSnapshotPayload, type BarSnapshot, type CanonicalIndicatorRequest,
-  type IndicatorSeries, type IndicatorSpec, type ReplayState,
+  type DrawingIR, type IndicatorSeries, type IndicatorSpec, type ReplayState,
 } from '@tragent-janus/protocol';
 import { BridgeClient } from './bridgeClient';
 import { addOwnerDrawing, createCommandHandler } from './commands';
@@ -19,8 +19,24 @@ const studies: [string, CanonicalIndicatorRequest][] = [
   ['RSI14', { kind: 'rsi', params: { period: 14 } }], ['MACD', { kind: 'macd' }],
   ['ATR14', { kind: 'atr', params: { period: 14 } }],
 ];
+const defaultLiveStudies: CanonicalIndicatorRequest[] = [
+  { kind: 'vegas' },
+  { kind: 'rsi', params: { period: 14 } },
+];
+const kindLabels: Record<DrawingIR['kind'], string> = {
+  trend_line: '趋势线', horizontal_line: '水平线', horizontal_ray: '水平射线',
+  vertical_line: '垂直线', ray: '射线', extended_line: '延长线',
+  parallel_channel: '平行通道', rectangle: '矩形', fib_retracement: '斐波那契回撤',
+  fib_extension: '斐波那契扩展', text: '文本', callout: '标注',
+  price_range: '价格区间', date_range: '时间区间', risk_reward: '盈亏比', custom: '图形',
+};
+const authorLabels: Record<DrawingIR['meta']['author'], string> = {
+  owner: '本人', agent: 'Agent', mcp: 'MCP',
+};
+
 let offline = true;
 let connecting = false;
+let loading = false;
 let revision = 0;
 let activeKey = '';
 let limit = 320;
@@ -49,6 +65,95 @@ function label(spec: IndicatorSpec): string {
   return spec.kind.toUpperCase() + period;
 }
 
+function makeIconSvg(paths: string[]): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+function renderDrawingList(drawings: DrawingIR[]) {
+  const list = el('drawing-list');
+  const empty = el('drawing-empty');
+  list.replaceChildren();
+  empty.hidden = drawings.length > 0;
+
+  for (const drawing of drawings) {
+    const li = document.createElement('li');
+    li.className = 'drawing-row';
+
+    const main = document.createElement('div');
+    main.className = 'drawing-main';
+
+    const title = document.createElement('div');
+    title.className = 'drawing-title';
+    const baseName = kindLabels[drawing.kind];
+    title.textContent = drawing.text?.trim() ? `${baseName} · ${drawing.text.trim()}` : baseName;
+    title.title = title.textContent;
+
+    const meta = document.createElement('div');
+    meta.className = 'drawing-meta';
+
+    const authorBadge = document.createElement('span');
+    authorBadge.className = `badge badge-${drawing.meta.author}`;
+    authorBadge.textContent = authorLabels[drawing.meta.author];
+    meta.append(authorBadge);
+
+    if (drawing.meta.private) {
+      const priv = document.createElement('span');
+      priv.className = 'badge badge-private';
+      priv.textContent = '私密';
+      meta.append(priv);
+    }
+
+    if (drawing.meta.tag) {
+      const tag = document.createElement('span');
+      tag.className = 'badge';
+      tag.textContent = drawing.meta.tag;
+      meta.append(tag);
+    }
+
+    main.append(title, meta);
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'row-btn';
+    toggleBtn.setAttribute('aria-label', drawing.meta.private ? '设为公开' : '设为私密');
+    toggleBtn.title = drawing.meta.private ? '设为公开（对 AI 可见）' : '设为私密（仅本人可见）';
+    toggleBtn.append(
+      makeIconSvg(
+        drawing.meta.private
+          ? ['M4 9h12v8H4z', 'M7 9V6a3 3 0 0 1 6 0v3']
+          : ['M4 9h12v8H4z', 'M7 9V6a3 3 0 0 1 5.6-1.5'],
+      ),
+    );
+    toggleBtn.onclick = () => {
+      adapter.updateDrawing(drawing.id, { meta: { private: !drawing.meta.private } });
+      persist();
+    };
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'row-btn';
+    removeBtn.setAttribute('aria-label', '删除绘图');
+    removeBtn.title = '删除绘图';
+    removeBtn.append(makeIconSvg(['M5 6h10', 'M8 6V4h4v2', 'M7 6v10h6V6']));
+    removeBtn.onclick = () => {
+      adapter.removeDrawing(drawing.id);
+      persist();
+    };
+
+    li.append(main, toggleBtn, removeBtn);
+    list.append(li);
+  }
+}
+
 function refresh() {
   const connected = bridge.isConnected();
   const status = connecting ? '连接中' : connected ? '已连接' : '未连接';
@@ -61,15 +166,32 @@ function refresh() {
   el<HTMLButtonElement>('connect').disabled = connecting;
   field('bridge-url').disabled = field('token').disabled = connected || connecting;
 
+  const loadBtn = el<HTMLButtonElement>('load');
+  loadBtn.disabled = loading;
+  loadBtn.textContent = loading ? '加载中' : '加载';
+
   const meta = adapter.getCurrentSnapshot()?.meta;
+  const displayedCount = adapter.getDisplayedBars().length;
+  el('active-market').textContent = meta
+    ? `${meta.market.venue.toUpperCase()} ${meta.market.marketType === 'perp' ? '永续' : '现货'} · ${meta.market.symbol} · ${meta.timeframe}`
+    : '—';
+  if (meta) {
+    const tailText = meta.hasUnclosedTail ? '含未收盘尾柱' : '已收盘';
+    const gapText = meta.gaps.length ? `${meta.gaps.length} 缺口` : '0 缺口';
+    el('bar-status').textContent = `${displayedCount} 根 · ${tailText} · ${gapText}`;
+  } else {
+    el('bar-status').textContent = '—';
+  }
   el('version').textContent = meta?.snapshotVersion.slice(0, 12) ?? '—';
   el('version').title = meta?.snapshotVersion ?? '';
   const active = adapter.getActiveIndicators();
   el('active-studies').textContent = active.map(label).join('、') || '无';
   const drawings = adapter.getDrawings();
-  const count = drawings.filter(d => d.meta.private).length;
-  el('public-count').textContent = String(drawings.length - count);
-  el('private-count').textContent = String(count);
+  const privateCount = drawings.filter(d => d.meta.private).length;
+  el('public-count').textContent = String(drawings.length - privateCount);
+  el('private-count').textContent = String(privateCount);
+  renderDrawingList(drawings);
+
   el('private').setAttribute('aria-pressed', String(adapter.getDefaultOwnerPrivate()));
   for (const [i, [name, study]] of studies.entries()) {
     const button = el('indicators').children[i]!;
@@ -78,6 +200,8 @@ function refresh() {
   }
   const { active: replaying, asOfMs } = adapter.getReplayState();
   el('replay').dataset.active = String(replaying);
+  el('step-back').hidden = !replaying;
+  el('step-forward').hidden = !replaying;
   el('exit-replay').hidden = !replaying;
   el('replay-badge').textContent = asOfMs === null ? '回放' : '回放 ' + utc(asOfMs).slice(5, 16).replace('T', ' ');
   field('renderer').value = adapter.getRendererMode();
@@ -159,13 +283,22 @@ function readMarket(): MarketRequest {
 
 async function loadMarket(req: MarketRequest) {
   const current = ++revision;
-  const result = await fetchMarket(bridge, req);
-  // A newer user selection or a server push owns the viewport.
-  if (current !== revision) return;
-  limit = req.limit ?? 200;
-  apply(result.snapshot, result.indicators, result.offline);
-  if (result.offline && req.asOfMs != null) adapter.replayTo(req.asOfMs);
-  return result.snapshot.meta;
+  loading = true;
+  refresh();
+  try {
+    const result = await fetchMarket(bridge, req);
+    // A newer user selection or a server push owns the viewport.
+    if (current !== revision) return;
+    limit = req.limit ?? 200;
+    apply(result.snapshot, result.indicators, result.offline);
+    if (result.offline && req.asOfMs != null) adapter.replayTo(req.asOfMs);
+    return result.snapshot.meta;
+  } finally {
+    if (current === revision) {
+      loading = false;
+      refresh();
+    }
+  }
 }
 
 async function toggleStudy(study: CanonicalIndicatorRequest) {
@@ -186,8 +319,34 @@ async function toggleStudy(study: CanonicalIndicatorRequest) {
   refresh();
 }
 
+async function seekReplay(asOfMs: number) {
+  const meta = adapter.getCurrentSnapshot()?.meta;
+  if (!meta) return;
+  if (!bridge.isConnected()) {
+    revision++;
+    adapter.replayTo(asOfMs);
+  } else {
+    await loadMarket({ market: meta.market, timeframe: meta.timeframe, limit, indicators: selected, asOfMs });
+  }
+}
+
+async function stepReplay(deltaBars: number) {
+  const meta = adapter.getCurrentSnapshot()?.meta;
+  const { active, asOfMs } = adapter.getReplayState();
+  if (!meta || !active || asOfMs === null) return;
+  const stepMs = TIMEFRAME_MS[meta.timeframe];
+  const nextMs = Math.max(0, asOfMs + deltaBars * stepMs);
+  if (deltaBars > 0 && nextMs >= Date.now()) {
+    if (meta.asOfMs === null) adapter.exitReplay();
+    else await loadMarket({ market: meta.market, timeframe: meta.timeframe, limit, indicators: selected });
+    return;
+  }
+  await seekReplay(nextMs);
+}
+
 function disconnected() {
   revision++;
+  loading = false;
   refresh();
   notify('本机桥已断开，保留当前快照');
 }
@@ -202,6 +361,7 @@ async function connect() {
     await bridge.connect(url, token);
     field('token').value = '';
     el('bridge').hidePopover();
+    if (selected.length === 0) selected = [...defaultLiveStudies];
     await loadMarket(readMarket());
   } catch (error) {
     el('bridge-feedback').textContent = errorText(error);
@@ -232,6 +392,9 @@ function wireControls() {
     event.preventDefault();
     run(() => loadMarket(readMarket()));
   };
+  for (const id of ['venue', 'market-type', 'timeframe'] as const) {
+    field(id).onchange = () => run(() => loadMarket(readMarket()));
+  }
   el('bridge').onsubmit = event => {
     event.preventDefault();
     run(connect);
@@ -290,20 +453,24 @@ function wireControls() {
     const cutoff = adapter.getReplayState().asOfMs ?? bars[Math.floor(bars.length * .8)]?.closeMs;
     if (cutoff != null) field('cutoff').value = utc(Math.ceil(cutoff / 1000) * 1000);
   };
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-rewind-bars]')) {
+    btn.onclick = () => {
+      const n = Number(btn.dataset.rewindBars ?? '24');
+      const bars = adapter.getCurrentSnapshot()?.bars ?? [];
+      if (bars.length < 2) return;
+      const targetIdx = Math.max(20, bars.length - 1 - n);
+      const target = bars[Math.min(targetIdx, bars.length - 1)]!;
+      el('replay-popup').hidePopover();
+      run(() => seekReplay(target.closeMs));
+    };
+  }
+  el('step-back').onclick = () => run(() => stepReplay(-1));
+  el('step-forward').onclick = () => run(() => stepReplay(1));
   el('replay-popup').onsubmit = event => {
     event.preventDefault();
     const asOfMs = Date.parse(field('cutoff').value + 'Z');
     el('replay-popup').hidePopover();
-    run(async () => {
-      const meta = adapter.getCurrentSnapshot()?.meta;
-      if (!meta) return;
-      if (!bridge.isConnected()) {
-        revision++;
-        adapter.replayTo(asOfMs);
-      } else {
-        await loadMarket({ market: meta.market, timeframe: meta.timeframe, limit, indicators: selected, asOfMs });
-      }
-    });
+    run(() => seekReplay(asOfMs));
   };
   el('exit-replay').onclick = () => run(async () => {
     const meta = adapter.getCurrentSnapshot()?.meta;
