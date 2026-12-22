@@ -15,29 +15,30 @@ Gives humans a fast, local-first charting, drawing, and bar-replay workbench, an
 
 | Package / App | Role | Status |
 |---|---|---|
-| `packages/protocol` | Engine-agnostic Zod v4 schemas (`Bar`, `Snapshot`, `IndicatorSpec`, `DrawingIR`, `ReplayState`, `ChartAdapter`) | **M0 Ready** |
+| `packages/protocol` | Engine-agnostic Zod v4 schemas (`Bar`, `Snapshot`, `IndicatorSpec`, `Analysis`, `Stream`, `DrawingIR`, `ReplayState`, `ChartAdapter`) | **M3 Ready** |
 | `apps/poc-tradecanvas` | Interactive & Playwright automated 4-gate PoC harness for `@tradecanvas/chart` | **M0 Ready** |
-| `packages/market-core` | Headless Binance/OKX bar & canonical indicator snapshot engine | **M1 Ready** |
-| `packages/mcp-server` | Standard stdio MCP server + `127.0.0.1` loopback WS/HTTP bridge | **M1 Ready** |
-| `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` implementation of `ChartAdapter` | **M2 Ready** |
-| `apps/workbench` | Minimal Vite offline-capable charting shell | **M2 Ready** |
+| `packages/market-core` | Headless Binance/OKX REST + ref-counted WS streaming, canonical indicators, 5 `@tradecanvas/core` structure analyzers, and 31-symbol catalog | **M3 Ready** |
+| `packages/mcp-server` | Standard stdio MCP server (14 tools) + `127.0.0.1` loopback HTTP/WS bridge with bar/quote stream relay | **M3 Ready** |
+| `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` `ChartWidgetGrid` implementation of `ChartAdapter` with watchlist, 7 UI presets, and structure overlays | **M3 Ready** |
+| `apps/workbench` | Single native TradeCanvas toolbar shell with CSP loopback lock, live stream status, and SMC/pattern dock panel | **M3 Ready** |
 
-## MCP Tools (13 Total, Zero Trading)
+## MCP Tools (14 Total, Zero Trading)
 
-- **Read (6)**: `get_bars`, `get_snapshot`, `get_indicators`, `inspect_as_of`, `get_viewport_snapshot`, `capture_chart`
+- **Read (7)**: `get_bars`, `get_snapshot`, `get_indicators`, `inspect_as_of`, `get_market_analysis`, `get_viewport_snapshot`, `capture_chart`
 - **Write (7)**: `set_market`, `draw`, `update_drawing`, `remove_drawing`, `set_marks`, `replay_to`, `exit_replay`
 
-## Quickstart (M0)
+## Quickstart
 
 ```bash
 pnpm install
-pnpm --filter @tragent-janus/protocol build
-pnpm test
+pnpm build
+pnpm dev            # One-command live preview (market-core + 127.0.0.1 bridge + Vite on http://127.0.0.1:5179)
 pnpm typecheck
-pnpm poc:verify   # Automated 4-gate PoC in local Chrome (2x DPR)
-pnpm poc:dev      # Interactive PoC workbench on http://127.0.0.1:5179
-pnpm workbench:dev  # Launch tragent-janus workbench on http://127.0.0.1:5179
-pnpm workbench:e2e  # Full-stack Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
+pnpm test           # 233 unit/integration tests across all packages
+pnpm workbench:e2e  # 16-assertion Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
+pnpm poc:verify     # Automated 4-gate PoC in local Chrome (2x DPR)
+pnpm poc:dev        # Interactive PoC workbench on http://127.0.0.1:5179
+pnpm workbench:dev  # Standalone Vite workbench shell on http://127.0.0.1:5179
 ```
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for contract and security boundaries.
