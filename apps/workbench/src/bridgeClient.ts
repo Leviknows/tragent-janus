@@ -1,17 +1,16 @@
 import {
-  BridgeServerCommandSchema, JanusErrorCodeSchema, JanusServiceError,
-  type BridgeCommandResult, type BridgeServerCommand,
+  BridgeQuoteEventFrameSchema, BridgeServerCommandSchema, BridgeStreamEventFrameSchema,
+  formatMarketId, JanusErrorCodeSchema, JanusServiceError, SubscribeBarsRequestSchema,
+  SubscribeQuotesRequestSchema, type BridgeCommandResult, type BridgeServerCommand,
+  type LiveStreamEvent, type MarketQuote, type SubscribeBarsRequest, type SubscribeQuotesRequest,
 } from '@tragent-janus/protocol';
 
 export function bridgeEndpoint(bridgeUrl: string, token: string): string {
   // Check the spelling too: URL normalizes IPv4 shorthands, escapes and integer hosts.
-  if (!/^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(\/ws|\/)?$/i.test(bridgeUrl)) {
-    throw new JanusServiceError('INVALID_PARAMS', '仅支持本机 ws:// 地址', 400);
+  if (!/^ws:\/\/127\.0\.0\.1(:\d{1,5})?(\/ws|\/)?$/.test(bridgeUrl)) {
+    throw new JanusServiceError('INVALID_PARAMS', '仅支持 ws://127.0.0.1 本机桥', 400);
   }
   const url = new URL(bridgeUrl);
-  if (url.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
-    throw new JanusServiceError('INVALID_PARAMS', '仅支持本机 ws:// 地址', 400);
-  }
   if (!token.trim()) throw new JanusServiceError('UNAUTHORIZED', '请输入配对令牌', 401);
   url.pathname = '/ws';
   url.searchParams.set('token', token);
@@ -19,7 +18,9 @@ export function bridgeEndpoint(bridgeUrl: string, token: string): string {
 }
 
 type Handler = (command: BridgeServerCommand) => unknown | Promise<unknown>;
-type Method = 'workbench_register' | 'get_bars' | 'get_indicators' | 'inspect_as_of';
+type Method = 'workbench_register' | 'get_bars' | 'get_indicators' | 'inspect_as_of'
+  | 'get_market_analysis' | 'search_symbols' | 'subscribe_bars' | 'unsubscribe_bars'
+  | 'subscribe_quotes' | 'unsubscribe_quotes';
 type Pending = {
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
@@ -34,6 +35,8 @@ export class BridgeClient {
   private socket?: WebSocket;
   private ready = false;
   private readonly pending = new Map<string, Pending>();
+  private readonly barListeners = new Map<string, (event: LiveStreamEvent) => void>();
+  private readonly quoteListeners = new Map<string, (quotes: MarketQuote[]) => void>();
   private readonly clientId = crypto.randomUUID();
 
   constructor(private readonly handler: Handler, private readonly onClose: () => void) {}
@@ -83,6 +86,16 @@ export class BridgeClient {
         if (this.socket !== socket || typeof data !== 'string') return;
         let frame;
         try { frame = JSON.parse(data); } catch { return; }
+        if (frame?.type === 'stream_event') {
+          const parsed = BridgeStreamEventFrameSchema.safeParse(frame);
+          if (parsed.success) this.barListeners.get(parsed.data.subscriptionId)?.(parsed.data.event);
+          return;
+        }
+        if (frame?.type === 'quote_event') {
+          const parsed = BridgeQuoteEventFrameSchema.safeParse(frame);
+          if (parsed.success) this.quoteListeners.get(parsed.data.subscriptionId)?.(parsed.data.quotes);
+          return;
+        }
         if (frame?.type === 'command' && this.ready) {
           commands = commands.then(() => this.respond(socket, frame)).catch(() => socket.close());
           return;
@@ -104,6 +117,8 @@ export class BridgeClient {
   disconnect(): void {
     const socket = this.socket;
     this.socket = undefined;
+    this.barListeners.clear();
+    this.quoteListeners.clear();
     socket?.close();
     for (const request of this.pending.values()) {
       clearTimeout(request.timeout);
@@ -113,6 +128,57 @@ export class BridgeClient {
     const wasReady = this.ready;
     this.ready = false;
     if (wasReady) this.onClose();
+  }
+
+  subscribeBars(req: SubscribeBarsRequest, onEvent: (event: LiveStreamEvent) => void): () => void {
+    const params = SubscribeBarsRequestSchema.parse(req);
+    const { subscriptionId = crypto.randomUUID(), market, timeframe } = params;
+    const marketId = formatMarketId(market);
+    const listener = (event: LiveStreamEvent) => {
+      if (event.timeframe !== timeframe || formatMarketId(event.market) !== marketId) return;
+      if (event.type === 'live_bar' && (event.meta.asOfMs !== null ||
+          event.meta.timeframe !== timeframe || formatMarketId(event.meta.market) !== marketId)) return;
+      onEvent(event);
+    };
+    // Install before sending: a status or bar may arrive before the RPC acknowledgement.
+    this.barListeners.set(subscriptionId, listener);
+    void this.rpc('subscribe_bars', { ...params, subscriptionId }).catch(() => {
+      if (this.barListeners.get(subscriptionId) !== listener) return;
+      this.unsubscribeBars(subscriptionId);
+      onEvent({ type: 'stream_status', market, timeframe, state: 'error' });
+    });
+    return () => {
+      if (this.barListeners.get(subscriptionId) === listener) this.unsubscribeBars(subscriptionId);
+    };
+  }
+
+  unsubscribeBars(subscriptionId: string): void {
+    if (this.barListeners.delete(subscriptionId) && this.isConnected()) {
+      void this.rpc('unsubscribe_bars', { subscriptionId }).catch(() => {});
+    }
+  }
+
+  subscribeQuotes(req: SubscribeQuotesRequest, onQuotes: (quotes: MarketQuote[]) => void): () => void {
+    const params = SubscribeQuotesRequestSchema.parse(req);
+    const { subscriptionId = crypto.randomUUID() } = params;
+    const ids = new Set(params.markets.map(formatMarketId));
+    const listener = (quotes: MarketQuote[]) => {
+      const batch = quotes.filter(q => ids.has(q.marketId) && q.marketId === formatMarketId(q.market));
+      if (batch.length) onQuotes(batch);
+    };
+    this.quoteListeners.set(subscriptionId, listener);
+    void this.rpc('subscribe_quotes', { ...params, subscriptionId }).catch(() => {
+      if (this.quoteListeners.get(subscriptionId) === listener) this.unsubscribeQuotes(subscriptionId);
+    });
+    return () => {
+      if (this.quoteListeners.get(subscriptionId) === listener) this.unsubscribeQuotes(subscriptionId);
+    };
+  }
+
+  unsubscribeQuotes(subscriptionId: string): void {
+    if (this.quoteListeners.delete(subscriptionId) && this.isConnected()) {
+      void this.rpc('unsubscribe_quotes', { subscriptionId }).catch(() => {});
+    }
   }
 
   rpc(method: Method, params: unknown): Promise<unknown> {

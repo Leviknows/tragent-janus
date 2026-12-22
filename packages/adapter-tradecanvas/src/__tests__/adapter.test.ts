@@ -2,14 +2,14 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import type { Chart, DrawingState, ViewportState } from '@tradecanvas/chart';
+import { Chart, type DrawingState, type ViewportState } from '@tradecanvas/chart';
 import {
   DrawingKindSchema, DrawingStoreFileSchema, JanusServiceError,
-  type DrawingIR, type IndicatorSeries,
+  type BarSnapshot, type DrawingIR, type IndicatorSeries, type LiveBarEvent,
 } from '@tragent-janus/protocol';
 import {
-  CanonicalIndicator, checkCanonicalSeries, createPriceLinesOverlay, DrawingSidecarStore,
-  engineTypeToKind, kindToEngineType, NO_TRADING_FEATURES, priceToY,
+  canApplyLiveBar, CanonicalIndicator, checkCanonicalSeries, createPriceLinesOverlay, DrawingSidecarStore,
+  engineTypeToKind, kindToEngineType, NO_TRADING_FEATURES, priceToY, STRUCTURE_OVERLAY_IDS,
 } from '../index.js';
 import { DrawingSync } from '../drawingSync.js';
 import { CanonicalIndicators } from '../canonicalIndicators.js';
@@ -224,20 +224,55 @@ describe('canonical studies', () => {
   });
 });
 
-it('keeps all trading switches off', () => {
+it('offers five visual studies registered by the installed chart SDK', () => {
+  const ids = new Set(Chart.indicators().map(item => item.id));
+  expect(STRUCTURE_OVERLAY_IDS).toHaveLength(5);
+  for (const id of STRUCTURE_OVERLAY_IDS) expect(ids.has(id)).toBe(true);
+});
+
+it('keeps trading and the SDK replay off while enabling native market tools', () => {
   for (const key of ['accountPanel', 'orderTicket', 'tradeButtons', 'bracketOrders', 'toolbar.trade',
     'toolbar.bracketOrders', 'toolbar.accountPanel', 'menu.chart.order', 'menu.chart.orderTicket',
-    'menu.drawing.order'] as const) expect(NO_TRADING_FEATURES[key]).toBe(false);
+    'menu.drawing.order', 'depthLadder', 'toolbar.depthLadder', 'dock.depthLadder', 'replay',
+    'layouts', 'shareView', 'dragDropImport', 'customTimeframes', 'statusBar.rangeTimeframe'] as const) {
+    expect(NO_TRADING_FEATURES[key]).toBe(false);
+  }
+  for (const key of ['symbolSearch', 'symbolTyping', 'intervalTyping', 'compare', 'toolbar.symbol',
+    'toolbar.timeframes', 'toolbar.timeframeMenu', 'statusBar.connection'] as const) {
+    expect(NO_TRADING_FEATURES[key]).toBeUndefined();
+  }
+});
+
+it('accepts only live events for the normalized active market and interval', () => {
+  const meta: BarSnapshot['meta'] = {
+    snapshotVersion: version, market, timeframe: '1h', fromMs: 0, toMs: 0, asOfMs: null,
+    barCount: 0, hasUnclosedTail: false, gaps: [], generatedAtMs: 0,
+  };
+  const snapshot = { meta, bars: [] };
+  const event: LiveBarEvent = {
+    type: 'live_bar', market: { ...market, symbol: ' btcusdt ' }, timeframe: '1h', meta,
+    bar: { openMs: 0, closeMs: 100, open: 1, high: 1, low: 1, close: 1, volume: 0, closed: false },
+  };
+  expect(canApplyLiveBar(snapshot, false, event)).toBe(true);
+  expect(canApplyLiveBar(null, false, event)).toBe(false);
+  expect(canApplyLiveBar(snapshot, true, event)).toBe(false);
+  expect(canApplyLiveBar(snapshot, false, { ...event, timeframe: '5m' })).toBe(false);
+  expect(canApplyLiveBar(snapshot, false, { ...event, market: { ...market, venue: 'okx' } })).toBe(false);
+  expect(canApplyLiveBar(snapshot, false, { ...event, meta: { ...meta, timeframe: '1m' } })).toBe(false);
+  expect(canApplyLiveBar({ ...snapshot, meta: { ...meta, asOfMs: 0 } }, false, event)).toBe(false);
 });
 
 it('guards both browser source trees against exchange, execution and HTML sinks', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const roots = [resolve(here, '..'), resolve(here, '../../../../apps/workbench/src')];
-  const forbidden = ['BinanceAdapter', 'BybitAdapter', 'KrakenAdapter', 'ExecutionAdapter',
-    'PaperExecutionAdapter', 'api.binance.com', 'fapi.binance.com', 'www.okx.com', 'innerHTML'];
+  const forbidden = [
+    ...['Binance', 'Bybit', 'Kraken', 'Execution', 'PaperExecution'].map(name => name + 'Adapter'),
+    ...['api', 'fapi', 'stream', 'fstream'].map(name => [name, 'binance', 'com'].join('.')),
+    ...['www', 'ws'].map(name => [name, 'okx', 'com'].join('.')), 'inner' + 'HTML',
+  ];
   for (const root of roots) {
     const files = readdirSync(root, { recursive: true, encoding: 'utf8' })
-      .filter(file => file.endsWith('.ts') && !file.split('/').includes('__tests__'));
+      .filter(file => /\.(?:[jt]sx?|html|css)$/.test(file));
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
       const source = readFileSync(join(root, file), 'utf8');

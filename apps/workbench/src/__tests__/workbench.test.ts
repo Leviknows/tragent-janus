@@ -1,49 +1,55 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingSidecarStore, type TradeCanvasAdapter } from '@tragent-janus/adapter-tradecanvas';
 import {
-  BarSnapshotSchema, CaptureChartResponseSchema, ViewportSnapshotResponseSchema,
+  BarSnapshotSchema, CaptureChartResponseSchema, formatMarketId, parseMarketId, ViewportSnapshotResponseSchema,
   type BridgeCommandName, type EventMarkOverlay, type PriceLineOverlay,
 } from '@tragent-janus/protocol';
 import { bridgeEndpoint, BridgeClient } from '../bridgeClient';
 import { addOwnerDrawing, createCommandHandler } from '../commands';
 import { localFixture } from '../localFixture';
-import { drawingKey, fetchMarket } from '../market';
+import { createFeedBridge } from '../feedBridge';
+import {
+  CURATED_OFFLINE_SYMBOLS, CURATED_WATCHLISTS, drawingKey, fetchMarket,
+  fetchMarketAnalysis, rewindCutoff, searchSymbolsBridge,
+} from '../market';
 
 const market = { venue: 'binance', marketType: 'perp', symbol: 'BTCUSDT' } as const;
 afterEach(() => vi.unstubAllGlobals());
 
+class Socket {
+  static OPEN = 1;
+  static current: Socket;
+  readyState = 1;
+  frames: Record<string, unknown>[] = [];
+  constructor() { Socket.current = this; }
+  send(data: string) { this.frames.push(JSON.parse(data)); }
+  onopen!: () => void;
+  onmessage!: (data: { data: string }) => void;
+  onclose!: () => void;
+  close() { this.readyState = 3; }
+  receive(value: unknown) { this.onmessage({ data: JSON.stringify(value) }); }
+}
+
 describe('loopback bridge', () => {
-  it.each(['127.0.0.1', 'localhost', '[::1]'])('pairs with %s on /ws and encodes tokens', host => {
+  it('pairs with the IPv4 loopback bridge on /ws and encodes tokens', () => {
+    const host = '127.0.0.1';
     const url = new URL(bridgeEndpoint(`ws://${host}:4444`, 'a+#&'));
     expect(url.pathname).toBe('/ws');
     expect(url.hostname).toBe(host);
     expect(url.searchParams.get('token')).toBe('a+#&');
   });
 
-  it.each(['ws://127.0.0.1.example.org', 'ws://example.org', 'ws://127.1', 'ws://2130706433',
+  it.each(['ws://localhost', 'ws://[::1]', 'ws://127.0.0.1.example.org', 'ws://example.org', 'ws://127.1', 'ws://2130706433',
     'ws://[::2]', 'ws://localhost@example.org', 'http://127.0.0.1', 'wss://localhost',
     'ws://localhost/ws?token=x'])('rejects %s before opening a socket', url => {
     expect(() => bridgeEndpoint(url, 'token')).toThrow();
   });
 
   it('registers, matches response ids, correlates command errors and rejects pending calls on close', async () => {
-    class Socket {
-      static OPEN = 1;
-      static current: Socket;
-      readyState = 1;
-      frames: Record<string, unknown>[] = [];
-      constructor() { Socket.current = this; }
-      send(data: string) { this.frames.push(JSON.parse(data)); }
-      onopen!: () => void;
-      onmessage!: (data: { data: string }) => void;
-      onclose!: () => void;
-      close() { this.readyState = 3; }
-      receive(value: unknown) { this.onmessage({ data: JSON.stringify(value) }); }
-    }
     vi.stubGlobal('WebSocket', Socket);
     const onClose = vi.fn();
     const client = new BridgeClient(({ command }) => command, onClose);
-    const ready = client.connect('ws://localhost:88/ws', 'x');
+    const ready = client.connect('ws://127.0.0.1:88/ws', 'x');
     const socket = Socket.current;
     socket.onopen();
     const [register] = socket.frames;
@@ -175,4 +181,181 @@ it('handles all seven commands, isolates owner data and returns schema-valid rea
   expect(capture).toHaveBeenCalledWith('png', 2, true);
   await expect(call('remove_drawing', { id: 'x' })).resolves.toEqual({ id: 'x', removed: true });
   expect(store.get(id)?.meta.private).toBe(true);
+});
+
+async function pair(client: BridgeClient) {
+  vi.stubGlobal('WebSocket', Socket);
+  const ready = client.connect('ws://127.0.0.1:8080', 'test');
+  const socket = Socket.current;
+  socket.onopen();
+  socket.receive({ id: socket.frames[0]!.id, ok: true, result: {} });
+  await ready;
+  return socket;
+}
+
+describe('bridge push frames', () => {
+  it('routes validated pushes by id before acknowledgement and stops on unsubscribe or disconnect', async () => {
+    const client = new BridgeClient(vi.fn(), vi.fn());
+    const socket = await pair(client);
+    const bars = vi.fn();
+    const quotes = vi.fn();
+    const request = { market, timeframe: '1h', limit: 20 } as const;
+    const stopBars = client.subscribeBars(request, bars);
+    const stopQuotes = client.subscribeQuotes({ markets: [market] }, quotes);
+    const [barCall, quoteCall] = socket.frames.slice(1) as { method: string; params: { subscriptionId: string } }[];
+    expect(barCall).toMatchObject({ method: 'subscribe_bars', params: request });
+    expect(quoteCall).toMatchObject({ method: 'subscribe_quotes', params: { markets: [market] } });
+    const barId = barCall!.params.subscriptionId;
+    const quoteId = quoteCall!.params.subscriptionId;
+    const snapshot = await localFixture(market, '1h', 20);
+    const event = { type: 'live_bar', market, timeframe: '1h', meta: snapshot.meta, bar: snapshot.bars.at(-1) };
+    const frame = { type: 'stream_event', subscriptionId: barId, event };
+    const quote = { marketId: formatMarketId(market), market, last: 12, timeMs: 100 };
+    const batch = { type: 'quote_event', subscriptionId: quoteId, quotes: [quote] };
+    socket.receive({ ...frame, subscriptionId: quoteId });
+    socket.receive({ ...frame, event: { ...event, bar: null } });
+    socket.receive({ ...frame, event: { ...event, timeframe: '4h' } });
+    socket.receive({ ...batch, quotes: [{ ...quote, last: 'bad' }] });
+    socket.receive({ ...batch, subscriptionId: barId });
+    expect(bars).not.toHaveBeenCalled();
+    expect(quotes).not.toHaveBeenCalled();
+    const status = { type: 'stream_status', market, timeframe: '1h', state: 'reconnecting' };
+    socket.receive({ ...frame, event: status });
+    socket.receive(frame);
+    socket.receive(batch);
+    expect(bars.mock.calls).toEqual([[status], [event]]);
+    expect(quotes).toHaveBeenCalledWith([quote]);
+    stopBars();
+    stopQuotes();
+    stopBars();
+    socket.receive(frame);
+    socket.receive(batch);
+    expect(bars).toHaveBeenCalledTimes(2);
+    expect(quotes).toHaveBeenCalledOnce();
+    expect(socket.frames.slice(3)).toMatchObject([
+      { method: 'unsubscribe_bars', params: { subscriptionId: barId } },
+      { method: 'unsubscribe_quotes', params: { subscriptionId: quoteId } },
+    ]);
+    client.subscribeBars({ ...request, subscriptionId: barId }, bars);
+    client.subscribeQuotes({ markets: [market], subscriptionId: quoteId }, quotes);
+    client.disconnect();
+    const next = await pair(client);
+    next.receive(frame);
+    next.receive(batch);
+    expect(bars).toHaveBeenCalledTimes(2);
+    expect(quotes).toHaveBeenCalledOnce();
+    client.disconnect();
+  });
+
+  it('reports rejected bar subscriptions once and ignores late frames', async () => {
+    const client = new BridgeClient(vi.fn(), vi.fn());
+    const socket = await pair(client);
+    const onEvent = vi.fn();
+    client.subscribeBars({ market, timeframe: '1h', limit: 10, subscriptionId: 'one' }, onEvent);
+    socket.receive({ id: socket.frames[1]!.id, ok: false, error: { code: 'UPSTREAM_ERROR' } });
+    await Promise.resolve();
+    socket.receive({ type: 'stream_event', subscriptionId: 'one',
+      event: { type: 'stream_status', state: 'connected', market, timeframe: '1h' } });
+    expect(onEvent.mock.calls).toEqual([[{ type: 'stream_status', state: 'error', market, timeframe: '1h' }]]);
+    client.disconnect();
+  });
+});
+
+describe('watchlists and analysis', () => {
+  it('rewinds exactly the requested number of bars even with inclusive close timestamps', async () => {
+    const snapshot = await localFixture(market, '1h', 32);
+    const expected = snapshot.bars[19]!.closeMs;
+    for (const bar of snapshot.bars) bar.closeMs--;
+    expect(rewindCutoff(snapshot, 12, null)).toBe(expected);
+    expect(rewindCutoff(snapshot, 12, expected)).toBe(snapshot.bars[7]!.closeMs + 1);
+    expect(rewindCutoff(snapshot, 50, null)).toBeNull();
+  });
+
+  it('resolves all four curated lists offline without inventing server analysis', async () => {
+    const client = new BridgeClient(vi.fn(), vi.fn());
+    client.rpc = vi.fn();
+    expect(CURATED_WATCHLISTS.map(list => list.name)).toEqual(['Binance 现货', 'Binance 永续', 'OKX 现货', 'OKX 永续']);
+    const ids = CURATED_OFFLINE_SYMBOLS.map(info => info.symbol);
+    expect(CURATED_WATCHLISTS.flatMap(list => list.symbols)).toEqual(ids);
+    for (const id of ids) expect(formatMarketId(parseMarketId(id))).toBe(id);
+    expect((await searchSymbolsBridge(client, 'btc')).map(e => e.marketId)).toEqual([
+      'BINANCE:BTCUSDT', 'BINANCE_PERP:BTCUSDT', 'OKX:BTC-USDT', 'OKX_PERP:BTC-USDT-SWAP',
+    ]);
+    expect(await searchSymbolsBridge(client, 'not-listed')).toEqual([]);
+    expect(await fetchMarketAnalysis(client, 'a'.repeat(64))).toBeNull();
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('requests catalog and versioned analysis only from the connected bridge', async () => {
+    const client = new BridgeClient(vi.fn(), vi.fn());
+    const { meta } = await localFixture(market, '5m', 4);
+    const entry = { marketId: formatMarketId(market), market, description: 'BTC', exchange: 'Binance' };
+    const rpc = vi.fn().mockResolvedValueOnce([entry]).mockResolvedValueOnce({ meta, candlePatterns: [] })
+      .mockResolvedValueOnce({ meta });
+    client.rpc = rpc;
+    client.isConnected = () => true;
+    const feed = createFeedBridge(client, () => null);
+    expect(await feed.searchSymbols!('btc')).toMatchObject([
+      { symbol: entry.marketId, description: 'BTC', exchange: 'Binance', type: 'crypto' },
+    ]);
+    expect(rpc).toHaveBeenCalledWith('search_symbols', { query: 'btc' });
+    expect(await fetchMarketAnalysis(client, meta.snapshotVersion)).toEqual({ meta, candlePatterns: [] });
+    expect(rpc).toHaveBeenLastCalledWith('get_market_analysis', { snapshotVersion: meta.snapshotVersion });
+    await expect(fetchMarketAnalysis(client, 'b'.repeat(64))).rejects.toThrow('version mismatch');
+  });
+
+  it('rejects a historical gap revealing its fill after the replay cutoff', async () => {
+    const client = new BridgeClient(vi.fn(), vi.fn());
+    const { meta, bars } = await localFixture(market, '5m', 4);
+    const gap = {
+      index: 0, openMs: bars[0]!.openMs, formedIndex: 1, formedOpenMs: bars[1]!.openMs,
+      direction: 'up', top: 20, bottom: 10, filledAtIndex: 3, filledAtOpenMs: bars[3]!.openMs, open: false,
+    };
+    client.isConnected = () => true;
+    client.rpc = vi.fn().mockResolvedValue({
+      meta: { ...meta, asOfMs: bars[2]!.closeMs }, fairValueGaps: [gap],
+    });
+    await expect(fetchMarketAnalysis(client, meta.snapshotVersion)).rejects.toThrow('replay cutoff');
+  });
+
+  it('keeps replay snapshots, secondary history, subscriptions and quotes behind the same cutoff', async () => {
+    const client = new BridgeClient(vi.fn(), vi.fn());
+    const snapshot = await localFixture(market, '1h', 4);
+    const asOfMs = snapshot.bars[1]!.closeMs;
+    const { snapshot: replay } = await fetchMarket(client, { market, timeframe: '1h', limit: 4, asOfMs });
+    expect(replay.meta.asOfMs).toBe(asOfMs);
+    expect(replay.meta.snapshotVersion).not.toBe(snapshot.meta.snapshotVersion);
+    expect(replay.bars).toEqual(snapshot.bars.slice(0, 2));
+    let cutoff: number | null = null;
+    const feed = createFeedBridge(client, () => cutoff);
+    const onBar = vi.fn();
+    const onQuotes = vi.fn();
+    const onStatus = vi.fn();
+    const bars = vi.spyOn(client, 'subscribeBars').mockReturnValue(vi.fn());
+    const quotes = vi.spyOn(client, 'subscribeQuotes').mockReturnValue(vi.fn());
+    const rpc = vi.fn().mockResolvedValue(snapshot);
+    client.rpc = rpc;
+    client.isConnected = () => true;
+    feed.subscribeBars!({ market, timeframe: '1h' }, onBar, onStatus);
+    feed.subscribeQuotes!(['INVALID:x', formatMarketId(market)], onQuotes);
+    expect(quotes.mock.calls[0]![0]).toEqual({ markets: [market] });
+    const tick = { type: 'live_bar' as const, market, timeframe: '1h' as const, meta: snapshot.meta, bar: snapshot.bars[3]! };
+    const quote = { market, marketId: formatMarketId(market), last: 42, timeMs: 55 };
+    quotes.mock.calls[0]![1]([quote]);
+    bars.mock.calls[0]![1](tick);
+    bars.mock.calls[0]![1]({ type: 'stream_status', market, timeframe: '1h', state: 'connected' });
+    expect(onQuotes).toHaveBeenCalledWith([{ symbol: formatMarketId(market), last: 42, time: 55 }]);
+    expect(onBar).toHaveBeenCalledWith(tick.bar);
+    expect(onStatus).toHaveBeenCalledWith('connected');
+    cutoff = asOfMs;
+    quotes.mock.calls[0]![1]([quote]);
+    bars.mock.calls[0]![1](tick);
+    expect(onQuotes).toHaveBeenCalledOnce();
+    expect(onBar).toHaveBeenCalledOnce();
+    const req = { market, timeframe: '1h', countBack: 10, before: asOfMs + 100 } as const;
+    expect(await feed.getBars(req)).toEqual(replay.bars);
+    expect(rpc).toHaveBeenCalledWith('get_bars', {
+      market, timeframe: '1h', limit: 10, toMs: req.before - 1, asOfMs, includeUnclosed: false,
+    });
+  });
 });
