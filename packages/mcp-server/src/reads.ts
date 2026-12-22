@@ -2,8 +2,11 @@ import {
   GetBarsRequestSchema,
   GetIndicatorsBySnapshotRequestSchema,
   GetIndicatorsRequestSchema,
+  GetMarketAnalysisBySnapshotRequestSchema,
+  GetMarketAnalysisRequestSchema,
   InspectAsOfRequestSchema,
   JanusServiceError,
+  SearchSymbolsRequestSchema,
   SnapshotVersionSchema,
   type MarketCoreService,
 } from '@tragent-janus/protocol';
@@ -33,6 +36,22 @@ export async function readMarket(core: MarketCoreService, method: string, params
     }
     case 'inspect_as_of':
       return core.inspectAsOf(InspectAsOfRequestSchema.parse(params));
+    case 'get_market_analysis': {
+      const req = params !== null && typeof params === 'object' && 'snapshotVersion' in params
+        ? GetMarketAnalysisBySnapshotRequestSchema.parse(params)
+        : GetMarketAnalysisRequestSchema.parse(params);
+      if (!core.getMarketAnalysis) {
+        throw new JanusServiceError('NOT_IMPLEMENTED_YET', 'Market analysis is unavailable', 501);
+      }
+      return core.getMarketAnalysis(req);
+    }
+    case 'search_symbols': {
+      const req = SearchSymbolsRequestSchema.parse(params ?? {});
+      if (!core.searchSymbols) {
+        throw new JanusServiceError('NOT_IMPLEMENTED_YET', 'Symbol search is unavailable', 501);
+      }
+      return { symbols: await core.searchSymbols(req) };
+    }
     default:
       throw new JanusServiceError('INVALID_PARAMS', 'Unknown method', 400);
   }

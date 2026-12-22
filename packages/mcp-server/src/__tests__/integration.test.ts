@@ -299,6 +299,7 @@ describe('M1 end-to-end closed loop (market-core + mcp-server)', () => {
       'get_snapshot',
       'get_indicators',
       'inspect_as_of',
+      'get_market_analysis',
       'get_viewport_snapshot',
       'capture_chart',
       'set_market',
