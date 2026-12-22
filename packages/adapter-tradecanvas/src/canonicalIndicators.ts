@@ -91,6 +91,21 @@ export class CanonicalIndicators {
   replace(chart: Chart, series: readonly IndicatorSeries[]): void {
     // Also remove copies made by the native picker, leaving client studies untouched.
     const old = chart.getActiveIndicators().filter(item => this.registeredIds.has(item.id));
+    // A new tick usually changes only the points. Preserve the user's panes,
+    // visibility and styles, and avoid adding an undo step for every tick.
+    if (series.length && series.length === this.plugins.length && series.every(({ spec }, slot) => {
+      const id = pluginId(spec.kind, slot);
+      return this.plugins[slot]?.descriptor.id === id && old.some(item => item.id === id);
+    })) {
+      series.forEach((item, slot) => {
+        const plugin = new CanonicalIndicator(item, slot);
+        chart.replaceIndicator(plugin);
+        this.plugins[slot]!.clear();
+        this.plugins[slot] = plugin;
+      });
+      this.series = [...series];
+      return;
+    }
     if (old.length) chart.removeIndicators(old.map(item => item.instanceId));
     for (const plugin of this.plugins) {
       chart.plugins.unregister(pluginKey({ kind: 'indicator', plugin }));

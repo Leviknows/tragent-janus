@@ -2,7 +2,9 @@ import { TIMEFRAME_MS, canonicalizeSnapshotInput, type Bar, type BarSnapshot, ty
   type Timeframe } from '@tragent-janus/protocol';
 
 /** No feed, clock or client studies. The same request always produces the same version. */
-export async function localFixture(market: MarketRef, timeframe: Timeframe, limit = 320): Promise<BarSnapshot> {
+export async function localFixture(
+  market: MarketRef, timeframe: Timeframe, limit = 320, asOfMs: number | null = null,
+): Promise<BarSnapshot> {
   const end = Date.UTC(2026, 0, 1);
   const step = TIMEFRAME_MS[timeframe];
   let seed = 17;
@@ -23,17 +25,17 @@ export async function localFixture(market: MarketRef, timeframe: Timeframe, limi
     const high = round(Math.max(price, open) + base * random() * 0.0028);
     const low = round(Math.min(price, open) - base * random() * 0.0028);
     const volume = round((0.15 + random() + 250 * Math.abs(move)) * 1100);
-    if (i >= 1500 - limit) {
+    if (i >= 1500 - limit && (asOfMs === null || openMs + step <= asOfMs)) {
       bars.push({ openMs, closeMs: openMs + step, open, high, low, close: price, volume, closed: true });
     }
   }
-  const input = canonicalizeSnapshotInput({ market, timeframe, bars, gaps: [], asOfMs: null });
+  const input = canonicalizeSnapshotInput({ market, timeframe, bars, gaps: [], asOfMs });
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
   const snapshotVersion = Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
   return {
     bars,
     meta: {
-      market, timeframe, snapshotVersion, asOfMs: null, generatedAtMs: end,
+      market, timeframe, snapshotVersion, asOfMs, generatedAtMs: end,
       fromMs: bars[0]?.openMs ?? 0, toMs: bars.at(-1)?.openMs ?? 0,
       barCount: bars.length, hasUnclosedTail: false, gaps: [],
     },

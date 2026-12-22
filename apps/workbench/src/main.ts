@@ -1,18 +1,39 @@
 import './styles.css';
-import { TradeCanvasAdapter, checkCanonicalSeries } from '@tragent-janus/adapter-tradecanvas';
 import {
-  CanonicalIndicatorRequestSchema, JanusServiceError, MarketRefSchema, TIMEFRAME_MS, TimeframeSchema,
+  TradeCanvasAdapter, checkCanonicalSeries, type ChartWidget, type GridLayout,
+  type StatusBarItemHandle, type StructureOverlayId, type ToolbarButtonHandle,
+  type ToolbarDropdownHandle, type WidgetUIPreset,
+} from '@tragent-janus/adapter-tradecanvas';
+import {
+  CanonicalIndicatorRequestSchema, JanusServiceError, TIMEFRAME_MS, formatMarketId,
   type ApplyMarketSnapshotPayload, type BarSnapshot, type CanonicalIndicatorRequest,
-  type DrawingIR, type IndicatorSeries, type IndicatorSpec, type ReplayState,
+  type GetMarketAnalysisResponse, type IndicatorSeries, type IndicatorSpec, type LiveStreamState,
+  type ReplayState,
 } from '@tragent-janus/protocol';
 import { BridgeClient } from './bridgeClient';
 import { addOwnerDrawing, createCommandHandler } from './commands';
-import { drawingKey, fetchIndicators, fetchMarket, type MarketRequest } from './market';
+import { createFeedBridge } from './feedBridge';
+import {
+  CURATED_OFFLINE_SYMBOLS, CURATED_WATCHLISTS, drawingKey, fetchIndicators, fetchMarket,
+  fetchMarketAnalysis, rewindCutoff, type MarketRequest,
+} from './market';
+import { el, renderAnalysis, renderDrawingList } from './panel';
 
-const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const field = (id: string) => el<HTMLInputElement | HTMLSelectElement>(id);
-const adapter = new TradeCanvasAdapter();
-const bridge = new BridgeClient(createCommandHandler(adapter, applyCommand), disconnected);
+const presets: WidgetUIPreset[] = ['graphite', 'modern', 'print', 'studio', 'terminal', 'capsule', 'desk'];
+const layouts: GridLayout[] = ['1x1', '1x2', '2x1', '2x2', '1+2', '3x2', '3x3'];
+const syncItems = [
+  ['crosshair', '十字线联动'], ['symbol', '品种联动'], ['interval', '周期联动'],
+  ['time', '时间轴联动'], ['drawings', '画线联动'],
+] as const;
+const overlays: [StructureOverlayId, string][] = [
+  ['candlepatterns', 'K线形态'], ['fvg', 'FVG 失衡区'], ['orderblocks', '订单块 OB'],
+  ['rsidiv', 'RSI 背离'], ['svp', '时段成交量分布 SVP'],
+];
+const streamLabels: Record<LiveStreamState, string> = {
+  connected: '已连接', connecting: '连接中', reconnecting: '重新连接中',
+  disconnected: '未连接', error: '连接异常',
+};
 const studies: [string, CanonicalIndicatorRequest][] = [
   ['Vegas', { kind: 'vegas' }], ['EMA20', { kind: 'ema', params: { period: 20 } }],
   ['BOLL', { kind: 'boll' }], ['VWAP', { kind: 'vwap' }],
@@ -23,25 +44,47 @@ const defaultLiveStudies: CanonicalIndicatorRequest[] = [
   { kind: 'vegas' },
   { kind: 'rsi', params: { period: 14 } },
 ];
-const kindLabels: Record<DrawingIR['kind'], string> = {
-  trend_line: '趋势线', horizontal_line: '水平线', horizontal_ray: '水平射线',
-  vertical_line: '垂直线', ray: '射线', extended_line: '延长线',
-  parallel_channel: '平行通道', rectangle: '矩形', fib_retracement: '斐波那契回撤',
-  fib_extension: '斐波那契扩展', text: '文本', callout: '标注',
-  price_range: '价格区间', date_range: '时间区间', risk_reward: '盈亏比', custom: '图形',
-};
-const authorLabels: Record<DrawingIR['meta']['author'], string> = {
-  owner: '本人', agent: 'Agent', mcp: 'MCP',
-};
-
 let offline = true;
 let connecting = false;
-let loading = false;
 let revision = 0;
 let activeKey = '';
 let limit = 320;
 let noticeTimer: number;
 let selected: CanonicalIndicatorRequest[] = [];
+
+let activeBarSub: (() => void) | null = null;
+let streamState: LiveStreamState = 'disconnected';
+let analysis: GetMarketAnalysisResponse | null = null;
+let analysisRequest = 0;
+let lastAnalysisMs = 0;
+let updatingStudies = false;
+let privateButton: ToolbarButtonHandle | null;
+let replayMenu: ToolbarDropdownHandle | null;
+let bridgeButton: ToolbarButtonHandle | null;
+let snapshotItem: StatusBarItemHandle | null;
+
+function savedPreset(): WidgetUIPreset {
+  try {
+    const saved = localStorage.getItem('janus:ui-preset');
+    return presets.find(preset => preset === saved) ?? 'graphite';
+  } catch { return 'graphite'; }
+}
+
+const bridge: BridgeClient = new BridgeClient(command => handleCommand(command), disconnected);
+const adapter: TradeCanvasAdapter = new TradeCanvasAdapter({
+  ui: savedPreset(),
+  symbols: CURATED_OFFLINE_SYMBOLS,
+  watchlist: {
+    lists: CURATED_WATCHLISTS, activeList: 'binance-spot', persist: true,
+    storageKey: 'janus:watchlists', quotes: true,
+  },
+  feedBridge: createFeedBridge(bridge, () => adapter.getReplayState().asOfMs),
+  onUserMarketSelect: (market, timeframe) => run(() => loadMarket({
+    market, timeframe, limit, indicators: selected, asOfMs: adapter.getReplayState().asOfMs,
+  })),
+  onChartCreated: installToolbarControls,
+});
+const handleCommand = createCommandHandler(adapter, applyCommand);
 
 function notify(message: string) {
   const notice = el('notice');
@@ -56,155 +99,14 @@ function errorText(error: unknown): string {
   return '数据格式不正确，请检查输入';
 }
 
-function run(task: () => Promise<unknown>) {
-  void task().catch(error => notify(errorText(error)));
+async function run(task: () => Promise<unknown>): Promise<void> {
+  try { await task(); }
+  catch (error) { notify(errorText(error)); }
 }
 
 function label(spec: IndicatorSpec): string {
   const period = typeof spec.params.period === 'number' ? spec.params.period : '';
   return spec.kind.toUpperCase() + period;
-}
-
-function makeIconSvg(paths: string[]): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 20 20');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const d of paths) {
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', d);
-    svg.append(path);
-  }
-  return svg;
-}
-
-function renderDrawingList(drawings: DrawingIR[]) {
-  const list = el('drawing-list');
-  const empty = el('drawing-empty');
-  list.replaceChildren();
-  empty.hidden = drawings.length > 0;
-
-  for (const drawing of drawings) {
-    const li = document.createElement('li');
-    li.className = 'drawing-row';
-
-    const main = document.createElement('div');
-    main.className = 'drawing-main';
-
-    const title = document.createElement('div');
-    title.className = 'drawing-title';
-    const baseName = kindLabels[drawing.kind];
-    title.textContent = drawing.text?.trim() ? `${baseName} · ${drawing.text.trim()}` : baseName;
-    title.title = title.textContent;
-
-    const meta = document.createElement('div');
-    meta.className = 'drawing-meta';
-
-    const authorBadge = document.createElement('span');
-    authorBadge.className = `badge badge-${drawing.meta.author}`;
-    authorBadge.textContent = authorLabels[drawing.meta.author];
-    meta.append(authorBadge);
-
-    if (drawing.meta.private) {
-      const priv = document.createElement('span');
-      priv.className = 'badge badge-private';
-      priv.textContent = '私密';
-      meta.append(priv);
-    }
-
-    if (drawing.meta.tag) {
-      const tag = document.createElement('span');
-      tag.className = 'badge';
-      tag.textContent = drawing.meta.tag;
-      meta.append(tag);
-    }
-
-    main.append(title, meta);
-
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = 'row-btn';
-    toggleBtn.setAttribute('aria-label', drawing.meta.private ? '设为公开' : '设为私密');
-    toggleBtn.title = drawing.meta.private ? '设为公开（对 AI 可见）' : '设为私密（仅本人可见）';
-    toggleBtn.append(
-      makeIconSvg(
-        drawing.meta.private
-          ? ['M4 9h12v8H4z', 'M7 9V6a3 3 0 0 1 6 0v3']
-          : ['M4 9h12v8H4z', 'M7 9V6a3 3 0 0 1 5.6-1.5'],
-      ),
-    );
-    toggleBtn.onclick = () => {
-      adapter.updateDrawing(drawing.id, { meta: { private: !drawing.meta.private } });
-      persist();
-    };
-
-    const removeBtn = document.createElement('button');
-    removeBtn.type = 'button';
-    removeBtn.className = 'row-btn';
-    removeBtn.setAttribute('aria-label', '删除绘图');
-    removeBtn.title = '删除绘图';
-    removeBtn.append(makeIconSvg(['M5 6h10', 'M8 6V4h4v2', 'M7 6v10h6V6']));
-    removeBtn.onclick = () => {
-      adapter.removeDrawing(drawing.id);
-      persist();
-    };
-
-    li.append(main, toggleBtn, removeBtn);
-    list.append(li);
-  }
-}
-
-function refresh() {
-  const connected = bridge.isConnected();
-  const status = connecting ? '连接中' : connected ? '已连接' : '未连接';
-  el('status-label').textContent = connecting ? status : offline ? '离线演示' : status;
-  el('bridge-status').dataset.live = String(connected && !offline);
-  el('connection').textContent = status;
-  el('connection').dataset.live = String(connected);
-  el('connect').hidden = connected;
-  el('disconnect').hidden = !connected;
-  el<HTMLButtonElement>('connect').disabled = connecting;
-  field('bridge-url').disabled = field('token').disabled = connected || connecting;
-
-  const loadBtn = el<HTMLButtonElement>('load');
-  loadBtn.disabled = loading;
-  loadBtn.textContent = loading ? '加载中' : '加载';
-
-  const meta = adapter.getCurrentSnapshot()?.meta;
-  const displayedCount = adapter.getDisplayedBars().length;
-  el('active-market').textContent = meta
-    ? `${meta.market.venue === 'binance' ? 'Binance' : 'OKX'} ${meta.market.marketType === 'perp' ? '永续' : '现货'} · ${meta.market.symbol} ${meta.timeframe}`
-    : '—';
-  if (meta) {
-    const tailText = meta.hasUnclosedTail ? '未收盘' : '已收盘';
-    const gapText = meta.gaps.length ? `${meta.gaps.length}缺口` : '无缺口';
-    el('bar-status').textContent = `${displayedCount} 根 · ${tailText} · ${gapText}`;
-  } else {
-    el('bar-status').textContent = '—';
-  }
-  el('version').textContent = meta?.snapshotVersion.slice(0, 12) ?? '—';
-  el('version').title = meta?.snapshotVersion ?? '';
-  const active = adapter.getActiveIndicators();
-  el('active-studies').textContent = active.map(label).join('、') || '无';
-  const drawings = adapter.getDrawings();
-  const privateCount = drawings.filter(d => d.meta.private).length;
-  el('public-count').textContent = String(drawings.length - privateCount);
-  el('private-count').textContent = String(privateCount);
-  renderDrawingList(drawings);
-
-  el('private').setAttribute('aria-pressed', String(adapter.getDefaultOwnerPrivate()));
-  for (const [i, [name, study]] of studies.entries()) {
-    const button = el('indicators').children[i]!;
-    button.setAttribute('aria-pressed', String(selected.some(s => matches(s, study))));
-    button.setAttribute('title', connected ? name : '连接本机桥后加载此指标');
-  }
-  const { active: replaying, asOfMs } = adapter.getReplayState();
-  el('replay').dataset.active = String(replaying);
-  el('step-back').hidden = !replaying;
-  el('step-forward').hidden = !replaying;
-  el('exit-replay').hidden = !replaying;
-  el('replay-badge').textContent = asOfMs === null ? '回放' : '回放 ' + utc(asOfMs).slice(5, 16).replace('T', ' ');
-  field('renderer').value = adapter.getRendererMode();
 }
 
 function utc(ms: number): string {
@@ -220,7 +122,7 @@ function persist() {
     try { localStorage.setItem(activeKey, adapter.exportDrawingStore()); }
     catch { notify('无法保存本地绘图，请导出 JSON 备份'); }
   }
-  refresh();
+  renderDrawingList(adapter);
 }
 
 function restore(key: string) {
@@ -236,11 +138,216 @@ function restore(key: string) {
   activeKey = key;
 }
 
-function apply(
-  snapshot: BarSnapshot, series: IndicatorSeries[], demo: boolean, replay?: ReplayState,
-) {
-  const { market, timeframe, snapshotVersion } = snapshot.meta;
-  checkCanonicalSeries(series, snapshotVersion);
+function exportDrawings() {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([adapter.exportDrawingStore()], { type: 'application/json' }));
+  link.download = activeKey.replace(/:/g, '-') + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function setUiPreset(preset: WidgetUIPreset) {
+  if (!presets.includes(preset)) return;
+  adapter.setUI(preset);
+  try { localStorage.setItem('janus:ui-preset', preset); }
+  catch { notify('无法保存外观预设'); }
+}
+
+async function copyVersion() {
+  const version = adapter.getCurrentSnapshot()?.meta.snapshotVersion;
+  if (!version) return;
+  await navigator.clipboard.writeText(version);
+  notify('已复制完整快照版本');
+}
+
+function installToolbarControls(widget: ChartWidget, index: number) {
+  widget.addToolbarDropdown({
+    id: 'janus-layout', side: 'left', icon: 'layoutGrid', label: '多图布局',
+    items: () => [
+      ...layouts.map(layout => ({
+        label: layout, checked: adapter.getGridLayout() === layout,
+        onSelect: () => adapter.setGridLayout(layout),
+      })),
+      ...syncItems.map(([key, label]) => ({
+        label, checked: adapter.getGridSync()[key],
+        onSelect: () => {
+          const enabled = !adapter.getGridSync()[key];
+          adapter.setGridSync({ [key]: enabled });
+          if (enabled && key === 'drawings') notify('仅将主图的公开绘图同步到同品种副图');
+        },
+      })),
+    ],
+  });
+  if (index !== 0) return;
+  widget.addToolbarDropdown({
+    id: 'janus-studies', side: 'left', text: '权威指标', label: '权威指标与结构叠加',
+    items: () => [
+      ...studies.map(([label, study]) => ({
+        label, checked: selected.some(s => matches(s, study)),
+        onSelect: () => run(() => toggleStudy(study)),
+      })),
+      ...overlays.map(([id, label]) => ({
+        label, checked: adapter.getStructureOverlays().includes(id),
+        onSelect: () => {
+          const active = adapter.getStructureOverlays();
+          adapter.setStructureOverlays(active.includes(id) ? active.filter(i => i !== id) : [...active, id]);
+        },
+      })),
+    ],
+  });
+  replayMenu = widget.addToolbarDropdown({
+    id: 'janus-replay', side: 'left', text: '回放', label: '防前视回放',
+    items: () => [
+      ...(adapter.getReplayState().active ? [
+        { label: '后退 1 根', onSelect: () => run(() => stepReplay(-1)) },
+        { label: '前进 1 根', onSelect: () => run(() => stepReplay(1)) },
+        { label: '退出回放', onSelect: () => run(exitReplay) },
+      ] : []),
+      ...[12, 24, 50].map(n => ({
+        label: `倒退 ${n} 根`,
+        onSelect: () => {
+          const snapshot = adapter.getCurrentSnapshot();
+          const cutoff = snapshot && rewindCutoff(snapshot, n, adapter.getReplayState().asOfMs);
+          if (cutoff != null) run(() => seekReplay(cutoff));
+          else notify('当前快照的 K 线数量不足');
+        },
+      })),
+      { label: '自定义截止时间…', onSelect: () => {
+        const cutoff = adapter.getReplayState().asOfMs ?? adapter.getDisplayedBars().at(-25)?.closeMs;
+        if (cutoff != null) field('cutoff').value = utc(Math.ceil(cutoff / 1000) * 1000);
+        el('replay-popup').showPopover();
+      } },
+    ],
+  });
+  widget.addToolbarDropdown({
+    id: 'janus-look', side: 'right', icon: 'palette', label: '外观预设',
+    items: () => presets.map(preset => ({
+      label: preset, checked: adapter.getUI() === preset, onSelect: () => setUiPreset(preset),
+    })),
+  });
+  privateButton = widget.addToolbarButton({
+    id: 'janus-private', side: 'right', toggle: true, text: '私密', label: '新绘图仅自己可见',
+    onClick: () => {
+      adapter.setDefaultOwnerPrivate(!adapter.getDefaultOwnerPrivate());
+      privateButton?.setActive(adapter.getDefaultOwnerPrivate());
+    },
+  });
+  bridgeButton = widget.addToolbarButton({
+    id: 'janus-bridge', side: 'right', text: '离线', label: '本机桥连接设置',
+    onClick: () => el('bridge').togglePopover(),
+  });
+  snapshotItem = widget.addStatusBarItem({
+    id: 'janus-snapshot', side: 'right', text: '离线演示', label: '点击复制完整快照版本',
+    onClick: () => run(copyVersion),
+  });
+}
+
+function refreshMarket() {
+  const meta = adapter.getCurrentSnapshot()?.meta;
+  const { active, asOfMs } = adapter.getReplayState();
+  const version = meta?.snapshotVersion.slice(0, 12) ?? '—';
+  const status = active ? '回放' : offline ? '离线演示' : streamLabels[streamState];
+  el('chart-host').dataset.stream = streamState;
+  snapshotItem?.setText(offline && !active ? status : `${status} · ${version}`);
+  el('stream-status').textContent = active ? '回放已暂停实时流' : streamLabels[streamState];
+  el('stream-status').dataset.live = String(streamState === 'connected');
+  el('stream-status').dataset.state = streamState;
+  el('version').textContent = version;
+  el('version').title = meta?.snapshotVersion ?? '';
+  el('active-market').textContent = meta ? `${formatMarketId(meta.market)} · ${meta.timeframe}` : '—';
+  if (meta) {
+    const tail = meta.hasUnclosedTail && !active ? '未收盘' : '已收盘';
+    const gaps = meta.gaps.length ? `${meta.gaps.length} 个缺口` : '无缺口';
+    el('bar-status').textContent = `${adapter.getDisplayedBars().length} 根 · ${tail} · ${gaps}`;
+  }
+  el('active-studies').textContent = adapter.getActiveIndicators().map(label).join('、') || '无';
+  if (replayMenu && asOfMs !== null) replayMenu.element.title = `回放至 ${utc(asOfMs)} UTC`;
+}
+
+function refresh() {
+  const connected = bridge.isConnected();
+  const status = connecting ? '连接中' : connected ? '已连接' : '未连接';
+  bridgeButton?.setText(connected ? '已连接' : connecting ? '连接中' : '离线');
+  el('connection').textContent = status;
+  el('connection').dataset.live = String(connected);
+  el('connect').hidden = connected;
+  el('disconnect').hidden = !connected;
+  el<HTMLButtonElement>('connect').disabled = connecting;
+  field('bridge-url').disabled = field('token').disabled = connected || connecting;
+  const { asOfMs } = adapter.getReplayState();
+  replayMenu?.setText(asOfMs === null ? '回放' : '回放 ' + utc(asOfMs).slice(5, 16).replace('T', ' '));
+  if (replayMenu && asOfMs === null) replayMenu.element.title = '防前视回放';
+  field('renderer').value = adapter.getRendererMode();
+  refreshMarket();
+  renderDrawingList(adapter);
+}
+
+async function refreshAnalysis() {
+  const meta = adapter.getCurrentSnapshot()?.meta;
+  if (!meta || offline || !bridge.isConnected()) return;
+  const request = ++analysisRequest;
+  lastAnalysisMs = Date.now();
+  try {
+    const result = await fetchMarketAnalysis(bridge, meta.snapshotVersion);
+    if (request !== analysisRequest || !result) return;
+    if (drawingKey(result.meta) !== activeKey || result.meta.asOfMs !== adapter.getReplayState().asOfMs) return;
+    analysis = result;
+    renderAnalysis(analysis);
+  } catch {
+    if (request === analysisRequest && !analysis) renderAnalysis(null, '暂时无法获取结构分析');
+  }
+}
+
+function resetAnalysis() {
+  analysisRequest++;
+  analysis = null;
+  renderAnalysis(null, offline || !bridge.isConnected() ? '连接本机桥后查看结构分析' : '分析中…');
+  void refreshAnalysis();
+}
+
+function setStreamState(state: LiveStreamState) {
+  streamState = state;
+  adapter.setStreamConnectionState(state);
+  refreshMarket();
+}
+
+function stopLiveSubscription() {
+  activeBarSub?.();
+  activeBarSub = null;
+}
+
+function syncLiveSubscription() {
+  stopLiveSubscription();
+  const meta = adapter.getCurrentSnapshot()?.meta;
+  if (!bridge.isConnected() || adapter.getReplayState().active || !meta || meta.asOfMs !== null || offline) {
+    setStreamState('disconnected');
+    return;
+  }
+  setStreamState('connecting');
+  activeBarSub = bridge.subscribeBars({
+    market: meta.market, timeframe: meta.timeframe, limit, indicators: selected,
+  }, event => {
+    if (adapter.getReplayState().active) return;
+    if (event.type === 'stream_status') {
+      setStreamState(event.state);
+      return;
+    }
+    updatingStudies = true;
+    try {
+      if (!adapter.applyLiveBar(event)) return;
+    } catch (error) {
+      setStreamState('error');
+      notify(errorText(error));
+      return;
+    } finally { updatingStudies = false; }
+    refreshMarket();
+    if (event.bar.closed || (!analysis && Date.now() - lastAnalysisMs >= 3000)) void refreshAnalysis();
+  });
+}
+
+function apply(snapshot: BarSnapshot, series: IndicatorSeries[], demo: boolean, replay?: ReplayState) {
+  checkCanonicalSeries(series, snapshot.meta.snapshotVersion);
+  stopLiveSubscription();
   const key = drawingKey(snapshot.meta);
   const changed = activeKey !== key;
   if (changed || demo !== offline) {
@@ -249,55 +356,53 @@ function apply(
   }
   if (changed) activeKey = '';
   offline = demo;
-  adapter.setSnapshot(snapshot, replay);
-  if (changed) restore(key);
-  adapter.setCanonicalIndicators(series);
-  field('venue').value = market.venue;
-  field('market-type').value = market.marketType;
-  field('symbol').value = market.symbol;
-  field('timeframe').value = timeframe;
-  if (!demo) selected = series.map(s => CanonicalIndicatorRequestSchema.parse(s.spec));
+  updatingStudies = true;
+  try {
+    adapter.setSnapshot(snapshot, replay);
+    if (changed) restore(key);
+    adapter.setCanonicalIndicators(series);
+    if (!demo) selected = series.map(s => CanonicalIndicatorRequestSchema.parse(s.spec));
+  } finally { updatingStudies = false; }
   refresh();
+  resetAnalysis();
+  syncLiveSubscription();
 }
 
+// MCP set_market, replay_to and exit_replay all deliver a single validated snapshot.
 function applyCommand({ snapshot, indicators, replay }: ApplyMarketSnapshotPayload) {
   if ((replay.snapshotVersion && replay.snapshotVersion !== snapshot.meta.snapshotVersion) ||
       replay.active !== (replay.asOfMs !== null) || replay.asOfMs !== snapshot.meta.asOfMs) {
     throw new JanusServiceError('INVALID_PARAMS', 'Replay state does not match snapshot', 400);
   }
   revision++;
-  apply(snapshot, indicators, false, replay);
   if (!replay.active) limit = Math.min(1500, snapshot.bars.length || limit);
+  apply(snapshot, indicators, false, replay);
 }
 
-function readMarket(): MarketRequest {
-  return {
-    market: MarketRefSchema.parse({
-      venue: field('venue').value, marketType: field('market-type').value,
-      symbol: field('symbol').value.trim().toUpperCase(),
-    }),
-    timeframe: TimeframeSchema.parse(field('timeframe').value),
-    limit, indicators: selected,
+function currentMarket(): MarketRequest {
+  const { market, timeframe } = adapter.getCurrentSnapshot()?.meta ?? {
+    market: { venue: 'binance', marketType: 'spot', symbol: 'BTCUSDT' }, timeframe: '1h',
   };
+  return { market, timeframe, limit, indicators: selected };
 }
 
 async function loadMarket(req: MarketRequest) {
   const current = ++revision;
-  loading = true;
-  refresh();
+  // Stop before the first await. Queued live frames cannot race inspect_as_of.
+  stopLiveSubscription();
+  if (req.asOfMs != null) setStreamState('disconnected');
   try {
     const result = await fetchMarket(bridge, req);
-    // A newer user selection or a server push owns the viewport.
     if (current !== revision) return;
     limit = req.limit ?? 200;
     apply(result.snapshot, result.indicators, result.offline);
-    if (result.offline && req.asOfMs != null) adapter.replayTo(req.asOfMs);
     return result.snapshot.meta;
-  } finally {
-    if (current === revision) {
-      loading = false;
-      refresh();
-    }
+  } catch (error) {
+    if (current !== revision) return;
+    const prior = adapter.getCurrentSnapshot();
+    if (prior) adapter.setSnapshot(prior, adapter.getReplayState());
+    else syncLiveSubscription();
+    throw error;
   }
 }
 
@@ -307,46 +412,56 @@ async function toggleStudy(study: CanonicalIndicatorRequest) {
   const snapshot = adapter.getCurrentSnapshot();
   if (!bridge.isConnected() || offline || !snapshot) {
     selected = next;
-    refresh();
     notify('已更新选择，连接本机桥后加载指标');
     return;
   }
   const current = ++revision;
-  const series = await fetchIndicators(bridge, snapshot.meta.snapshotVersion, next);
-  if (current !== revision) return;
-  adapter.setCanonicalIndicators(series);
-  selected = next;
-  refresh();
+  stopLiveSubscription();
+  try {
+    const series = await fetchIndicators(bridge, snapshot.meta.snapshotVersion, next);
+    if (current !== revision) return;
+    updatingStudies = true;
+    adapter.setCanonicalIndicators(series);
+    selected = series.map(s => CanonicalIndicatorRequestSchema.parse(s.spec));
+  } finally {
+    updatingStudies = false;
+    if (current === revision) syncLiveSubscription();
+  }
 }
 
 async function seekReplay(asOfMs: number) {
-  const meta = adapter.getCurrentSnapshot()?.meta;
-  if (!meta) return;
-  if (!bridge.isConnected()) {
-    revision++;
+  if (!Number.isSafeInteger(asOfMs) || asOfMs < 0) throw new Error('请选择有效的截止时间');
+  if (!bridge.isConnected() && !offline) {
+    if (adapter.getCurrentSnapshot()?.meta.asOfMs != null) throw new Error('请重新连接本机桥以调整回放');
     adapter.replayTo(asOfMs);
-  } else {
-    await loadMarket({ market: meta.market, timeframe: meta.timeframe, limit, indicators: selected, asOfMs });
-  }
-}
-
-async function stepReplay(deltaBars: number) {
-  const meta = adapter.getCurrentSnapshot()?.meta;
-  const { active, asOfMs } = adapter.getReplayState();
-  if (!meta || !active || asOfMs === null) return;
-  const stepMs = TIMEFRAME_MS[meta.timeframe];
-  const nextMs = Math.max(0, asOfMs + deltaBars * stepMs);
-  if (deltaBars > 0 && nextMs >= Date.now()) {
-    if (meta.asOfMs === null) adapter.exitReplay();
-    else await loadMarket({ market: meta.market, timeframe: meta.timeframe, limit, indicators: selected });
     return;
   }
-  await seekReplay(nextMs);
+  await loadMarket({ ...currentMarket(), asOfMs });
+}
+
+async function exitReplay() {
+  if (!bridge.isConnected() && !offline) {
+    if (adapter.getCurrentSnapshot()?.meta.asOfMs != null) throw new Error('请重新连接本机桥以获取最新快照');
+    adapter.exitReplay();
+    return;
+  }
+  await loadMarket(currentMarket());
+}
+
+async function stepReplay(delta: number) {
+  const meta = adapter.getCurrentSnapshot()?.meta;
+  const { asOfMs } = adapter.getReplayState();
+  if (!meta || asOfMs === null) return;
+  const nextMs = Math.max(0, asOfMs + delta * TIMEFRAME_MS[meta.timeframe]);
+  if (delta > 0 && nextMs >= (offline ? meta.generatedAtMs : Date.now())) await exitReplay();
+  else await seekReplay(nextMs);
 }
 
 function disconnected() {
   revision++;
-  loading = false;
+  stopLiveSubscription();
+  setStreamState('disconnected');
+  resetAnalysis();
   refresh();
   notify('本机桥已断开，保留当前快照');
 }
@@ -361,40 +476,20 @@ async function connect() {
     await bridge.connect(url, token);
     field('token').value = '';
     el('bridge').hidePopover();
-    if (selected.length === 0) selected = [...defaultLiveStudies];
-    await loadMarket(readMarket());
+    if (offline && selected.length === 0) selected = [...defaultLiveStudies];
+    await loadMarket({ ...currentMarket(), asOfMs: adapter.getReplayState().asOfMs });
+    adapter.refreshFeeds();
   } catch (error) {
     el('bridge-feedback').textContent = errorText(error);
     notify(errorText(error));
-    if (!adapter.getCurrentSnapshot() && !bridge.isConnected()) await loadMarket(readMarket());
+    if (!adapter.getCurrentSnapshot() && !bridge.isConnected()) await loadMarket(currentMarket());
   } finally {
     connecting = false;
     refresh();
   }
 }
 
-function exportDrawings() {
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([adapter.exportDrawingStore()], { type: 'application/json' }));
-  link.download = activeKey.replace(/:/g, '-') + '.json';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}
-
 function wireControls() {
-  for (const [name, req] of studies) {
-    const button = document.createElement('button');
-    button.textContent = name;
-    button.onclick = () => run(() => toggleStudy(req));
-    el('indicators').append(button);
-  }
-  el('market-form').onsubmit = event => {
-    event.preventDefault();
-    run(() => loadMarket(readMarket()));
-  };
-  for (const id of ['venue', 'market-type', 'timeframe'] as const) {
-    field(id).onchange = () => run(() => loadMarket(readMarket()));
-  }
   el('bridge').onsubmit = event => {
     event.preventDefault();
     run(connect);
@@ -403,9 +498,11 @@ function wireControls() {
     bridge.disconnect();
     el('bridge').hidePopover();
   };
-  el('private').onclick = () => {
-    adapter.setDefaultOwnerPrivate(!adapter.getDefaultOwnerPrivate());
-    refresh();
+  el('replay-popup').onsubmit = event => {
+    event.preventDefault();
+    const asOfMs = Date.parse(field('cutoff').value + 'Z');
+    el('replay-popup').hidePopover();
+    run(() => seekReplay(asOfMs));
   };
   el('export').onclick = exportDrawings;
   const input = el<HTMLInputElement>('file');
@@ -420,13 +517,7 @@ function wireControls() {
     adapter.importDrawingStore(json);
     notify('已导入绘图');
   });
-  el('copy').onclick = () => run(async () => {
-    const version = adapter.getCurrentSnapshot()?.meta.snapshotVersion;
-    if (version) {
-      await navigator.clipboard.writeText(version);
-      notify('已复制完整快照版本');
-    }
-  });
+  el('copy').onclick = () => run(copyVersion);
   field('renderer').onchange = () => run(async () => {
     const mode = field('renderer').value === 'webgl' ? 'webgl' : 'canvas';
     const actual = await adapter.setRendererMode(mode);
@@ -434,50 +525,21 @@ function wireControls() {
     refresh();
   });
   adapter.getChart().on('rendererChange', ({ payload }) => { field('renderer').value = payload.renderer; });
-  // Native legend/object-tree actions can change the set during a batch replacement.
-  // Read once the engine has finished dispatching the current change.
+  // A removal from the native legend must also remove the study from the next subscription.
   let queued = false;
   for (const event of ['indicatorAdd', 'indicatorRemove'] as const) {
     adapter.getChart().on(event, () => {
-      if (queued) return;
+      if (queued || updatingStudies || offline) return;
       queued = true;
       queueMicrotask(() => {
         queued = false;
-        if (!offline) selected = adapter.getActiveIndicators().map(spec => CanonicalIndicatorRequestSchema.parse(spec));
-        refresh();
+        const next = adapter.getActiveIndicators().map(spec => CanonicalIndicatorRequestSchema.parse(spec));
+        if (JSON.stringify(selected) === JSON.stringify(next)) return;
+        selected = next;
+        syncLiveSubscription();
       });
     });
   }
-  el('replay').onclick = () => {
-    const bars = adapter.getCurrentSnapshot()?.bars ?? [];
-    const cutoff = adapter.getReplayState().asOfMs ?? bars[Math.floor(bars.length * .8)]?.closeMs;
-    if (cutoff != null) field('cutoff').value = utc(Math.ceil(cutoff / 1000) * 1000);
-  };
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-rewind-bars]')) {
-    btn.onclick = () => {
-      const n = Number(btn.dataset.rewindBars ?? '24');
-      const bars = adapter.getCurrentSnapshot()?.bars ?? [];
-      if (bars.length < 2) return;
-      const targetIdx = Math.max(20, bars.length - 1 - n);
-      const target = bars[Math.min(targetIdx, bars.length - 1)]!;
-      el('replay-popup').hidePopover();
-      run(() => seekReplay(target.closeMs));
-    };
-  }
-  el('step-back').onclick = () => run(() => stepReplay(-1));
-  el('step-forward').onclick = () => run(() => stepReplay(1));
-  el('replay-popup').onsubmit = event => {
-    event.preventDefault();
-    const asOfMs = Date.parse(field('cutoff').value + 'Z');
-    el('replay-popup').hidePopover();
-    run(() => seekReplay(asOfMs));
-  };
-  el('exit-replay').onclick = () => run(async () => {
-    const meta = adapter.getCurrentSnapshot()?.meta;
-    if (!meta) return;
-    if (meta.asOfMs === null) adapter.exitReplay();
-    else await loadMarket({ market: meta.market, timeframe: meta.timeframe, limit, indicators: selected });
-  });
 }
 
 function getState() {
@@ -497,6 +559,12 @@ const workbench = {
   adapter, getState, isBridgeConnected: () => bridge.isConnected(),
   addOwnerDrawing: (input: Parameters<typeof addOwnerDrawing>[1]) => addOwnerDrawing(adapter, input),
   loadMarket,
+  getGridLayout: () => adapter.getGridLayout(),
+  setGridLayout: (layout: GridLayout) => adapter.setGridLayout(layout),
+  getStreamState: () => streamState,
+  getAnalysis: () => analysis,
+  getUiPreset: () => adapter.getUI(),
+  setUiPreset,
 };
 
 declare global {
@@ -511,16 +579,23 @@ async function start() {
     url.searchParams.delete('token');
     history.replaceState(null, '', url);
   }
-  await adapter.mount(el('chart-host'), { onDrawingChange: persist, onReplayChange: refresh });
+  await adapter.mount(el('chart-host'), {
+    onDrawingChange: persist,
+    onReplayChange: () => {
+      if (updatingStudies) return;
+      refresh();
+      resetAnalysis();
+      syncLiveSubscription();
+    },
+  });
   wireControls();
   const panel = el('ai-panel');
   adapter.mountExternalPanel({ id: 'janus-ai', label: 'AI / 外部面板', element: panel, onShow: refresh });
   panel.hidden = false;
-  if (window.innerWidth >= 1200) adapter.getWidget().openPanel('janus-ai');
   field('bridge-url').value = endpoint ?? '';
   field('token').value = token ?? '';
   if (endpoint && token) await connect();
-  else await loadMarket(readMarket());
+  else await loadMarket(currentMarket());
   window.__JANUS_WORKBENCH__ = workbench;
 }
 

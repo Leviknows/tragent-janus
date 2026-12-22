@@ -1,11 +1,15 @@
-import type { Chart, DataFeed, OHLCBar } from '@tradecanvas/chart';
-import { ChartWidget, type WidgetFeatures } from '@tradecanvas/chart/widget';
+import type { Chart, DataFeed, FeedSubscriber, OHLCBar, Quote, SymbolInfo } from '@tradecanvas/chart';
 import {
-  DrawingStoreFileSchema, JanusServiceError, TimeframeSchema,
+  ChartWidgetGrid, type ChartWidget, type ChartWidgetOptions, type GridLayout,
+  type WatchlistOptions as NativeWatchlistOptions, type WidgetFeatures, type WidgetGridSync,
+  type WidgetUIPreset,
+} from '@tradecanvas/chart/widget';
+import {
+  DrawingStoreFileSchema, formatMarketId, JanusServiceError, parseMarketId, TimeframeSchema,
   type Bar, type BarSnapshot, type ChartAdapter, type ChartAdapterEvents, type DrawingAuthor,
   type DrawingIR, type DrawingPatch, type EventMarkOverlay, type ExternalPanelSlotSpec,
-  type IndicatorSeries, type IndicatorSpec, type PriceLineOverlay, type RendererMode,
-  type ReplayState, type ViewportSnapshot,
+  type IndicatorSeries, type IndicatorSpec, type LiveBarEvent, type LiveStreamState, type MarketRef,
+  type PriceLineOverlay, type RendererMode, type ReplayState, type Timeframe, type ViewportSnapshot,
 } from '@tragent-janus/protocol';
 import { CanonicalIndicators, checkCanonicalSeries } from './canonicalIndicators.js';
 import { DrawingSync } from './drawingSync.js';
@@ -17,15 +21,50 @@ export const NO_TRADING_FEATURES: WidgetFeatures = {
   'toolbar.trade': false, 'toolbar.bracketOrders': false, 'toolbar.accountPanel': false,
   'toolbar.depthLadder': false, 'dock.depthLadder': false,
   'menu.chart.order': false, 'menu.chart.orderTicket': false, 'menu.drawing.order': false,
-  // Janus owns market selection, the replay clock and drawing persistence.
-  replay: false, compare: false, layouts: false, shareView: false, dragDropImport: false,
-  symbolSearch: false, symbolTyping: false, intervalTyping: false, customTimeframes: false,
-  'toolbar.symbol': false, 'toolbar.timeframes': false, 'toolbar.timeframeMenu': false,
-  'statusBar.rangeTimeframe': false, 'statusBar.connection': false,
+  replay: false, layouts: false, shareView: false, dragDropImport: false,
+  customTimeframes: false, 'statusBar.rangeTimeframe': false,
 };
+
+export const STRUCTURE_OVERLAY_IDS = ['candlepatterns', 'fvg', 'orderblocks', 'rsidiv', 'svp'] as const;
+export type StructureOverlayId = typeof STRUCTURE_OVERLAY_IDS[number];
+
+export interface AdapterFeedBridge {
+  getBars(req: { market: MarketRef; timeframe: Timeframe; countBack: number; before?: number }): Promise<Bar[]>;
+  subscribeBars?(
+    req: { market: MarketRef; timeframe: Timeframe },
+    onBar: (bar: Bar) => void,
+    onStatus?: (state: LiveStreamState) => void,
+  ): () => void;
+  searchSymbols?(query: string): Promise<SymbolInfo[]>;
+  subscribeQuotes?(symbols: readonly string[], onQuotes: (quotes: Quote[]) => void): () => void;
+}
+
+// The SDK expects a QuoteSource. Hosts opt into the cell's bridge with a boolean.
+export type WatchlistOptions = Omit<NativeWatchlistOptions, 'quotes'> & { quotes?: boolean };
 
 export interface TradeCanvasAdapterOptions {
   renderer?: RendererMode;
+  ui?: WidgetUIPreset;
+  watchlist?: WatchlistOptions;
+  symbols?: readonly SymbolInfo[];
+  feedBridge?: AdapterFeedBridge;
+  onUserMarketSelect?: (market: MarketRef, timeframe: Timeframe) => void;
+  onChartCreated?: (widget: ChartWidget, index: number) => void;
+}
+
+export function canApplyLiveBar(snapshot: BarSnapshot | null, replayActive: boolean, event: LiveBarEvent): boolean {
+  if (!snapshot || replayActive || snapshot.meta.asOfMs !== null || event.meta.asOfMs !== null) return false;
+  const { market, timeframe } = snapshot.meta;
+  return event.timeframe === timeframe && event.meta.timeframe === timeframe &&
+    formatMarketId(event.market) === formatMarketId(market) &&
+    formatMarketId(event.meta.market) === formatMarketId(market);
+}
+
+function marketRequest(symbol: string, timeframe: string) {
+  const interval = TimeframeSchema.safeParse(timeframe);
+  if (!interval.success) return null;
+  try { return { market: parseMarketId(symbol), timeframe: interval.data }; }
+  catch { return null; }
 }
 
 function toOHLC({ openMs, open, high, low, close, volume }: Bar): OHLCBar {
@@ -33,7 +72,15 @@ function toOHLC({ openMs, open, high, low, close, volume }: Bar): OHLCBar {
 }
 
 export class TradeCanvasAdapter implements ChartAdapter {
+  private grid?: ChartWidgetGrid;
   private widget?: ChartWidget;
+  private programmaticSync = 0;
+  private selection?: Promise<void>;
+  private primarySubscriber?: FeedSubscriber;
+  private streamState?: LiveStreamState;
+  private readonly renewQuotes = new Set<() => void>();
+  private readonly structure = new Map<StructureOverlayId, string>();
+  private linkDrawings = false;
   private sync?: DrawingSync;
   private events: ChartAdapterEvents = {};
   private snapshot: BarSnapshot | null = null;
@@ -49,33 +96,136 @@ export class TradeCanvasAdapter implements ChartAdapter {
 
   constructor(private readonly options: TradeCanvasAdapterOptions = {}) {}
 
-  async mount(container: unknown, events: ChartAdapterEvents = {}): Promise<void> {
-    if (this.widget) throw new Error('Chart already mounted');
-    ensureZhLocale();
-    this.events = events;
-    const feed: DataFeed = {
-      name: 'janus-snapshot',
-      pagesBack: false,
-      supportedTimeframes: TimeframeSchema.options,
-      getBars: async ({ before, symbol, timeframe, countBack }) => {
-        const meta = this.snapshot?.meta;
-        if (before !== undefined || symbol !== meta?.market.symbol || timeframe !== meta.timeframe) return [];
-        return this.displayed.slice(-countBack).map(toOHLC);
-      },
-      subscribeBars: () => () => {},
+  private cellFeed(index: number): DataFeed {
+    const bridge = this.options.feedBridge;
+    const primary = index === 0;
+    const matches = (symbol: string, timeframe: string) => {
+      const meta = this.snapshot?.meta;
+      return meta && symbol === formatMarketId(meta.market) && timeframe === meta.timeframe;
     };
-    this.widget = new ChartWidget(container as HTMLElement, {
-      feed, symbol: 'BTCUSDT', timeframe: '1h', historyLimit: 1500,
-      locale: 'zh-CN', theme: 'dark', ui: 'graphite',
+    return {
+      name: 'janus-bridge',
+      pagesBack: !!bridge,
+      supportedTimeframes: TimeframeSchema.options,
+      searchSymbols: bridge?.searchSymbols?.bind(bridge),
+      subscribeQuotes: (symbols, onQuotes) => {
+        let stop: (() => void) | undefined;
+        const renew = () => {
+          stop?.();
+          stop = undefined;
+          if (!this.replay.active) {
+            stop = bridge?.subscribeQuotes?.(symbols, quotes => {
+              if (!this.replay.active) onQuotes(quotes);
+            });
+          }
+        };
+        this.renewQuotes.add(renew);
+        renew();
+        return () => { this.renewQuotes.delete(renew); stop?.(); };
+      },
+      getBars: async ({ before, symbol, timeframe, countBack, signal }) => {
+        // Native picks start the widget's own read immediately after onSymbolChange.
+        // Wait for the host's versioned read instead of racing it with a second RPC.
+        if (primary && this.selection && before === undefined && !matches(symbol, timeframe) &&
+            symbol === this.widget?.getSymbol() && timeframe === this.widget.getTimeframe()) {
+          await this.selection;
+          if (signal.aborted) return [];
+        }
+        if (primary && before === undefined && matches(symbol, timeframe)) {
+          return this.displayed.slice(-countBack).map(toOHLC);
+        }
+        const request = marketRequest(symbol, timeframe);
+        if (!bridge || !request || signal.aborted) return [];
+        const bars = await bridge.getBars({ ...request, countBack, before });
+        if (signal.aborted) return [];
+        // The user selection or a replay may have completed while history was in flight.
+        if (primary && before === undefined && matches(symbol, timeframe)) {
+          return this.displayed.slice(-countBack).map(toOHLC);
+        }
+        const cutoff = this.replay.asOfMs;
+        return bars.filter(bar => (before === undefined || bar.openMs < before) &&
+          (cutoff === null || bar.closeMs <= cutoff)).slice(-countBack).map(toOHLC);
+      },
+      subscribeBars: ({ symbol, timeframe }, subscriber) => {
+        if (primary) {
+          // Only applyLiveBar owns the main series and its canonical snapshot version.
+          if (!this.snapshot || matches(symbol, timeframe)) {
+            this.primarySubscriber = subscriber;
+            // Replaying a terminal state here would make the SDK reconnect forever.
+            if (this.streamState && this.streamState !== 'disconnected' && this.streamState !== 'error') {
+              subscriber.connection(this.streamState);
+            }
+          }
+          return () => {
+            if (this.primarySubscriber === subscriber) this.primarySubscriber = undefined;
+          };
+        }
+        const request = marketRequest(symbol, timeframe);
+        if (this.replay.active || !request || !bridge?.subscribeBars) return () => {};
+        return bridge.subscribeBars(request, bar => {
+          if (!this.replay.active) subscriber.bar(toOHLC(bar), bar.closed);
+        }, state => { if (!this.replay.active) subscriber.connection(state); });
+      },
+    };
+  }
+
+  private cellOptions(index: number): ChartWidgetOptions {
+    const { ui = 'graphite', watchlist, symbols } = this.options;
+    const feed = this.cellFeed(index);
+    const select = () => {
+      if (this.programmaticSync || !this.widget) return;
+      if (index === 0) {
+        const request = marketRequest(this.widget.getSymbol(), this.widget.getTimeframe());
+        if (request && this.options.onUserMarketSelect) {
+          this.selection = Promise.resolve(this.options.onUserMarketSelect(request.market, request.timeframe));
+        }
+      }
+      if (this.linkDrawings) queueMicrotask(() => this.projectLinkedDrawings());
+    };
+    return {
+      feed, symbol: symbols?.[index]?.symbol ?? 'BINANCE:BTCUSDT', timeframe: '1h', symbols,
+      watchlist: watchlist && {
+        ...watchlist, quotes: watchlist.quotes === false ? false : { subscribeQuotes: feed.subscribeQuotes! },
+      },
+      searchSymbols: feed.searchSymbols && (query => feed.searchSymbols!(query)),
+      timeframes: [...TimeframeSchema.options], historyLimit: 1500,
+      locale: 'zh-CN', theme: 'dark', ui,
       trading: false, layouts: false, features: NO_TRADING_FEATURES,
-      resampleTimeframes: false,
+      resampleTimeframes: false, feedQuietAfter: 0,
       chartOptions: {
         numberLocale: 'zh-CN', renderer: this.options.renderer ?? 'webgl',
-        features: { trading: false, replay: false },
+        features: {
+          trading: false, replay: false, timeframes: [...TimeframeSchema.options],
+          defaultTimeframeFavorites: [...TimeframeSchema.options],
+        },
       },
+      onSymbolChange: select, onTimeframeChange: select,
+      onPanelChange: panel => {
+        if (panel === 'watchlist' && this.replay.active) this.grid?.getWidget(index)?.closePanel();
+      },
+    };
+  }
+
+  async mount(container: unknown, events: ChartAdapterEvents = {}): Promise<void> {
+    if (this.grid) throw new Error('Chart already mounted');
+    ensureZhLocale();
+    this.events = events;
+    this.grid = new ChartWidgetGrid(container as HTMLElement, {
+      layout: '1x1', bar: false, layouts: false,
+      sync: { crosshair: true, symbol: false, interval: false, time: false, drawings: false, replay: false },
+      // The grid otherwise disables the dock, even for a single cell.
+      widget: { features: { dock: true }, ui: this.options.ui ?? 'graphite', locale: 'zh-CN' },
+      cells: Array.from({ length: 9 }, (_, i) => this.cellOptions(i)),
+      onChartAdd: this.options.onChartCreated,
     });
-    const chart = this.getChart();
-    this.sync = new DrawingSync(chart, () => this.replay.asOfMs, items => events.onDrawingChange?.(items));
+    const widget = this.grid.getWidget(0);
+    if (!widget) throw new Error('Primary chart unavailable');
+    this.widget = widget;
+    const chart = widget.getChart();
+    this.sync = new DrawingSync(chart, () => this.replay.asOfMs, items => {
+      if (this.linkDrawings) this.projectLinkedDrawings();
+      events.onDrawingChange?.(items);
+    });
     chart.plugins.register({ kind: 'overlay', plugin: this.overlay });
     chart.on('priceRangeChange', ({ payload }) => { this.priceRange = payload; });
     chart.on('visibleRangeChange', ({ payload }) => {
@@ -86,12 +236,31 @@ export class TradeCanvasAdapter implements ChartAdapter {
         events.onViewportChange?.({ visibleFromMs: from, visibleToMs: to });
       }
     });
-    // Finish the empty feed's initial load before accepting the first synchronous setSnapshot.
-    await this.widget.setSymbol(this.widget.getSymbol());
+    // Flush the widget's initial asynchronous history before accepting a snapshot.
+    await this.syncWidget(widget, widget.getSymbol());
+  }
+
+  private syncWidget(widget: ChartWidget, symbol: string, timeframe?: Timeframe): Promise<void> {
+    // The SDK emits change callbacks synchronously, before awaiting history. A user
+    // pick while a network read is pending must still be allowed to supersede it.
+    this.programmaticSync++;
+    try {
+      const pending: Promise<void>[] = [];
+      if (!timeframe || widget.getSymbol() !== symbol) pending.push(widget.setSymbol(symbol));
+      if (timeframe && widget.getTimeframe() !== timeframe) pending.push(widget.setTimeframe(timeframe));
+      return Promise.all(pending).then(() => {});
+    } finally { this.programmaticSync--; }
   }
 
   destroy(): void {
-    this.widget?.destroy();
+    this.grid?.destroy();
+    this.grid = undefined;
+    this.primarySubscriber = undefined;
+    this.selection = undefined;
+    this.streamState = undefined;
+    this.renewQuotes.clear();
+    this.structure.clear();
+    this.linkDrawings = false;
     this.widget = undefined;
     this.sync = undefined;
     this.events = {};
@@ -103,6 +272,73 @@ export class TradeCanvasAdapter implements ChartAdapter {
     this.marks = [];
     this.priceRange = undefined;
     this.replay = { active: false, playing: false, asOfMs: null, speed: 1, snapshotVersion: null };
+  }
+
+  getGrid(): ChartWidgetGrid {
+    if (!this.grid) throw new Error('Chart not mounted');
+    return this.grid;
+  }
+
+  getGridLayout(): GridLayout { return this.getGrid().getLayout(); }
+  setGridLayout(layout: GridLayout): void {
+    // Never park a copy that could later be restored after its owner made it private.
+    if (this.linkDrawings) this.projectLinkedDrawings(false);
+    this.getGrid().setLayout(layout);
+    this.projectLinkedDrawings();
+  }
+
+  getGridSync(): WidgetGridSync { return { ...this.getGrid().getSync(), drawings: this.linkDrawings }; }
+  setGridSync(patch: Partial<WidgetGridSync>): void {
+    // Native drawing relay copies the whole engine state (including private sketches)
+    // in both directions. Only mirror public primary drawings to matching symbols.
+    this.linkDrawings = patch.drawings ?? this.linkDrawings;
+    this.getGrid().setSync({ ...patch, drawings: false, replay: false });
+    this.projectLinkedDrawings();
+  }
+
+  private projectLinkedDrawings(enabled = this.linkDrawings): void {
+    if (!this.grid || !this.snapshot) return;
+    const prefix = 'janus-public:';
+    const symbol = formatMarketId(this.snapshot.meta.market);
+    const shared = enabled ? this.drawings.publicStates() : [];
+    for (const widget of this.grid.getWidgets().slice(1)) {
+      const chart = widget.getChart();
+      const current = chart.getDrawings();
+      const local = current.filter(item => !item.id.startsWith(prefix));
+      const copies = widget.getSymbol() === symbol ? shared : [];
+      if (copies.length || local.length !== current.length) {
+        chart.setDrawings([...local, ...copies.map(item => ({
+          ...structuredClone(item), id: prefix + item.id, locked: true,
+        }))]);
+      }
+    }
+  }
+
+  setUI(preset: WidgetUIPreset): void { this.getGrid().setUI(preset); }
+  getUI(): WidgetUIPreset { return this.getGrid().getUI().preset; }
+
+  getStructureOverlays(): StructureOverlayId[] {
+    const instances = new Set(this.getChart().getActiveIndicators().map(item => item.instanceId));
+    for (const [id, instance] of this.structure) {
+      if (!instances.has(instance)) this.structure.delete(id);
+    }
+    return [...this.structure.keys()];
+  }
+
+  setStructureOverlays(ids: readonly StructureOverlayId[]): void {
+    const chart = this.getChart();
+    this.getStructureOverlays();
+    for (const [id, instance] of this.structure) {
+      if (ids.includes(id)) continue;
+      chart.removeIndicator(instance);
+      this.structure.delete(id);
+    }
+    for (const id of ids) {
+      if (!STRUCTURE_OVERLAY_IDS.includes(id) || this.structure.has(id)) continue;
+      const instance = chart.addIndicator(id);
+      if (instance) this.structure.set(id, instance);
+    }
+    chart.requestRender();
   }
 
   getWidget(): ChartWidget {
@@ -129,8 +365,9 @@ export class TradeCanvasAdapter implements ChartAdapter {
     const { market, timeframe, asOfMs, snapshotVersion } = snapshot.meta;
     const widget = this.getWidget();
     const prev = this.snapshot?.meta;
-    const changed = prev?.market.symbol !== market.symbol || prev.market.venue !== market.venue ||
-      prev.market.marketType !== market.marketType || prev.timeframe !== timeframe;
+    const symbol = formatMarketId(market);
+    const changed = !prev || formatMarketId(prev.market) !== symbol || prev.timeframe !== timeframe;
+    const clockChanged = this.replay.asOfMs !== asOfMs;
     if (prev && prev.snapshotVersion !== snapshotVersion) this.setCanonicalIndicators([]);
     this.snapshot = snapshot;
     this.replay = {
@@ -138,30 +375,80 @@ export class TradeCanvasAdapter implements ChartAdapter {
       playing: replay?.playing ?? false, speed: replay?.speed ?? 1,
     };
     this.project();
-    if (changed) {
+    if (widget.getSymbol() !== symbol || widget.getTimeframe() !== timeframe) {
       const shown = this.displayed;
-      const pending: Promise<void>[] = [];
-      if (widget.getSymbol() !== market.symbol) pending.push(widget.setSymbol(market.symbol));
-      if (widget.getTimeframe() !== timeframe) pending.push(widget.setTimeframe(timeframe));
-      // The widget reloads its feed asynchronously on a symbol/interval switch.
-      // A replay or a second snapshot may have superseded those bars in the meantime.
-      if (pending.length) void Promise.all(pending).then(() => {
+      void this.syncWidget(widget, symbol, timeframe).then(() => {
         if (this.widget === widget && shown !== this.displayed) {
           widget.getChart().setData(this.displayed.map(toOHLC));
         }
       });
-      this.events.onMarketChange?.(market, timeframe);
     }
+    if (clockChanged) this.refreshFeeds();
+    if (changed) this.events.onMarketChange?.(market, timeframe);
     this.events.onReplayChange?.(this.getReplayState());
+  }
+
+  applyLiveBar(event: LiveBarEvent): boolean {
+    if (!canApplyLiveBar(this.snapshot, this.replay.active, event)) return false;
+    const { bar, meta, indicators } = event;
+    const last = this.displayed.at(-1);
+    if (last && bar.openMs < last.openMs) return false;
+    if (indicators) checkCanonicalSeries(indicators, meta.snapshotVersion);
+    const bars = [...this.displayed];
+    if (last?.openMs === bar.openMs) bars[bars.length - 1] = bar;
+    else bars.push(bar);
+    const trimmed = meta.barCount > 0 && bars.length > meta.barCount;
+    this.displayed = trimmed ? bars.slice(-meta.barCount) : bars;
+    this.snapshot = { meta, bars: [...this.displayed] };
+    this.replay.snapshotVersion = meta.snapshotVersion;
+    const chart = this.getChart();
+    if (trimmed) chart.setData(this.displayed.map(toOHLC));
+    else chart.updateLastBar(toOHLC(bar));
+    if (indicators) this.setCanonicalIndicators(indicators);
+    else if (this.getActiveIndicators().length) this.setCanonicalIndicators([]);
+    chart.requestRender();
+    return true;
+  }
+
+  setStreamConnectionState(state: LiveStreamState): void {
+    // LiveStreamState is exactly the SDK's ConnectionState union.
+    this.streamState = state;
+    this.primarySubscriber?.connection(state);
+  }
+
+  /** Rebind watchlists and secondary streams when the source or replay clock changes. */
+  refreshFeeds(): void {
+    const grid = this.getGrid();
+    const replay = this.replay.active;
+    for (const renew of this.renewQuotes) renew();
+    // Hide cached live quotes and invalidate comparisons before fetching as-of data.
+    grid.setFeatures({ 'dock.watchlist': !replay, symbolInfo: !replay });
+    for (const widget of grid.getWidgets()) {
+      const chart = widget.getChart();
+      if (replay) {
+        if (widget.getOpenPanel() === 'watchlist') widget.closePanel();
+        for (const { id } of chart.getCompareValues()) chart.updateCompareData(id, []);
+        for (const symbol of chart.getRequiredSymbols()) chart.setSymbolSeries(symbol, null);
+        for (const { interval, symbol } of chart.getRequiredIntervals()) chart.setIntervalSeries(interval, null, symbol);
+      }
+      if (widget !== this.widget) chart.setData([]);
+    }
+    // With symbol linking, one call already refreshes every cell.
+    const reload = grid.getSync().symbol ? [this.getWidget()] : grid.getWidgets();
+    for (const widget of reload) {
+      void this.syncWidget(widget, widget.getSymbol());
+    }
   }
 
   private project(): void {
     const chart = this.getChart();
     const { asOfMs } = this.replay;
     const bars = this.snapshot?.bars ?? [];
+    this.priceRange = undefined;
     this.displayed = asOfMs === null ? bars : bars.filter(b => b.closeMs <= asOfMs);
     chart.setData(this.displayed.map(toOHLC));
     this.drawings.project();
+    if (this.linkDrawings) this.projectLinkedDrawings();
     this.projectMarks();
     chart.requestRender();
   }
@@ -172,12 +459,14 @@ export class TradeCanvasAdapter implements ChartAdapter {
     }
     this.replay = { ...this.replay, active: true, asOfMs, playing: false };
     this.project();
+    this.refreshFeeds();
     this.events.onReplayChange?.(this.getReplayState());
   }
 
   exitReplay(): void {
     this.replay = { ...this.replay, active: false, asOfMs: null, playing: false };
     this.project();
+    this.refreshFeeds();
     this.events.onReplayChange?.(this.getReplayState());
   }
 
@@ -279,7 +568,7 @@ export class TradeCanvasAdapter implements ChartAdapter {
 
   mountExternalPanel(spec: ExternalPanelSlotSpec): () => void {
     const handle = this.getWidget().addDockPage({
-      id: spec.id, label: spec.label, icon: 'sparkles', element: spec.element as HTMLElement,
+      id: spec.id, label: spec.label, icon: 'barChart', element: spec.element as HTMLElement,
       onShow: spec.onShow, onHide: spec.onHide,
     });
     return () => handle?.remove();

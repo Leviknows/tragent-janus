@@ -164,13 +164,18 @@ export class DrawingSync {
     return true;
   }
 
+  publicStates(all = this.chart.getDrawings()): DrawingState[] {
+    return all.filter(d => {
+      const id = this.store.engineToIrId.get(d.id);
+      const item = id && this.store.get(id);
+      return item && !item.meta.private && this.visible(item);
+    });
+  }
+
   // The capture is synchronous. Restore before yielding, even if the renderer fails.
   publicCapture<T>(capture: () => T): T {
     const all = this.chart.getDrawings();
-    const visible = all.filter(d => {
-      const id = this.store.engineToIrId.get(d.id);
-      return id && this.store.get(id)?.meta.private === false;
-    });
+    const visible = this.publicStates(all);
     if (visible.length === all.length) return capture();
     return this.write(() => {
       try {
