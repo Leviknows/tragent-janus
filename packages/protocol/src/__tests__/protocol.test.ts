@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   BarSchema,
+  BridgeCommandResultSchema,
+  BridgeServerCommandSchema,
+  CaptureChartRequestSchema,
+  DrawRequestSchema,
   DrawingIRSchema,
   DrawingStoreFileSchema,
   EventMarkOverlaySchema,
@@ -10,9 +14,15 @@ import {
   InspectAsOfRequestSchema,
   JanusServiceError,
   PriceLineOverlaySchema,
+  RemoveDrawingRequestSchema,
+  ReplayToRequestSchema,
+  SetMarketRequestSchema,
+  SetMarksRequestSchema,
   SnapshotMetaSchema,
   TIMEFRAME_MS,
+  UpdateDrawingRequestSchema,
   ViewportSnapshotSchema,
+  WorkbenchRegisterParamsSchema,
   canonicalizeSnapshotInput,
   filterDrawingsForAgent,
   filterDrawingsForReplay,
@@ -300,5 +310,42 @@ describe('@tragent-janus/protocol', () => {
     expect(err.code).toBe('RATE_LIMITED');
     expect(err.statusCode).toBe(429);
     expect(err.details).toEqual({ retryAfterMs: 1000 });
+  });
+
+  it('validates M2 workbench command and MCP write tool schemas', () => {
+    expect(SetMarketRequestSchema.parse({ market: MARKET, timeframe: '4h' }).limit).toBe(200);
+    expect(CaptureChartRequestSchema.parse({}).pixelRatio).toBe(2);
+    expect(
+      DrawRequestSchema.parse({
+        kind: 'horizontal_line',
+        anchors: [{ timeMs: 1_000, price: 100 }],
+      }).author,
+    ).toBe('mcp');
+    expect(
+      UpdateDrawingRequestSchema.parse({
+        id: 'd1',
+        patch: { text: 'Updated note' },
+      }).caller,
+    ).toBe('mcp');
+    expect(RemoveDrawingRequestSchema.parse({ id: 'd1' }).caller).toBe('mcp');
+    expect(SetMarksRequestSchema.parse({ priceLines: [] }).replace).toBe(true);
+    expect(ReplayToRequestSchema.parse({ asOfMs: 5_000 }).asOfMs).toBe(5_000);
+    expect(WorkbenchRegisterParamsSchema.parse({ clientId: 'wb-1' }).capabilities).toEqual([]);
+
+    const cmd = BridgeServerCommandSchema.parse({
+      type: 'command',
+      commandId: 'cmd-1',
+      command: 'draw',
+      payload: { ok: true },
+    });
+    expect(cmd.command).toBe('draw');
+
+    const fail = BridgeCommandResultSchema.parse({
+      type: 'command_result',
+      commandId: 'cmd-1',
+      ok: false,
+      error: { code: 'PRIVACY_VIOLATION', message: 'private owner sketch' },
+    });
+    expect(fail.ok).toBe(false);
   });
 });

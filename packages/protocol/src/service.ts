@@ -17,10 +17,13 @@ import {
 export const JanusErrorCodeSchema = z.enum([
   'INVALID_PARAMS',
   'SNAPSHOT_NOT_FOUND',
+  'NOT_FOUND',
   'UPSTREAM_ERROR',
   'RATE_LIMITED',
   'UNAUTHORIZED',
   'FORBIDDEN_ORIGIN',
+  'PRIVACY_VIOLATION',
+  'WORKBENCH_DISCONNECTED',
   'NOT_IMPLEMENTED_YET',
 ]);
 export type JanusErrorCode = z.infer<typeof JanusErrorCodeSchema>;
