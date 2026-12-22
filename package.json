@@ -12,7 +12,9 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "poc:dev": "pnpm --filter @tragent-janus/poc-tradecanvas dev",
-    "poc:verify": "pnpm --filter @tragent-janus/poc-tradecanvas verify"
+    "poc:verify": "pnpm --filter @tragent-janus/poc-tradecanvas verify",
+    "workbench:dev": "pnpm --filter @tragent-janus/workbench dev",
+    "workbench:e2e": "pnpm --filter @tragent-janus/workbench e2e"
   },
   "devDependencies": {
     "@types/node": "^22.12.0",

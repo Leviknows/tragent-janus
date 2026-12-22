@@ -34,6 +34,34 @@ importers:
         specifier: ^8.0.0
         version: 8.4.4(@types/node@22.20.8)
 
+  apps/workbench:
+    dependencies:
+      '@tragent-janus/adapter-tradecanvas':
+        specifier: workspace:*
+        version: link:../../packages/adapter-tradecanvas
+      '@tragent-janus/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+    devDependencies:
+      playwright-core:
+        specifier: ^1.66.1
+        version: 1.66.1
+      vite:
+        specifier: ^8.0.0
+        version: 8.4.4(@types/node@22.20.8)
+
+  packages/adapter-tradecanvas:
+    dependencies:
+      '@tradecanvas/chart':
+        specifier: ^3.17.1
+        version: 3.17.1
+      '@tragent-janus/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      zod:
+        specifier: ^4.0.0
+        version: 4.6.7
+
   packages/market-core:
     dependencies:
       '@tragent-janus/protocol':

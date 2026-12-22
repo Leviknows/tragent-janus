@@ -5,3 +5,4 @@ dist/
 coverage/
 .vite/
 apps/poc-tradecanvas/poc-results/
+apps/workbench/e2e-results/

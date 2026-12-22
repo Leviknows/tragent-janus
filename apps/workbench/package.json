@@ -6,7 +6,8 @@
     "dev": "vite --host 127.0.0.1 --port 5179",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "node scripts/e2e-verify.mjs"
   },
   "dependencies": {
     "@tragent-janus/adapter-tradecanvas": "workspace:*",

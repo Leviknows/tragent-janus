@@ -71,8 +71,8 @@ async function connectMcp(core = marketCore) {
   return client;
 }
 
-async function startBridge(allowedOrigins?: readonly string[]) {
-  const bridge = await createLoopbackBridge({ marketCore, allowedOrigins });
+async function startBridge(allowedOrigins?: readonly string[], maxWsPayloadBytes?: number) {
+  const bridge = await createLoopbackBridge({ marketCore, allowedOrigins, maxWsPayloadBytes });
   onTestFinished(() => bridge.close());
   return bridge;
 }
@@ -460,7 +460,7 @@ describe('WebSocket bridge', () => {
   });
 
   it('closes an oversized message with code 1009 and keeps serving other clients', async () => {
-    const bridge = await startBridge();
+    const bridge = await startBridge(undefined, 1_048_576);
     const ws = await connectWs(bridge.wsUrl, { 'X-Janus-Token': bridge.token });
     const closed = once(ws, 'close');
     ws.send('x'.repeat(1_048_577));

@@ -1,6 +1,6 @@
 import type { TradeCanvasAdapter } from '@tragent-janus/adapter-tradecanvas';
 import {
-  ApplyMarketSnapshotPayloadSchema, CaptureChartRequestSchema, DrawRequestSchema,
+  ApplyMarketSnapshotPayloadSchema, CaptureChartRequestSchema, DrawingIRSchema, DrawRequestSchema,
   GetViewportSnapshotRequestSchema, JanusServiceError, RemoveDrawingRequestSchema,
   SetMarksRequestSchema, UpdateDrawingRequestSchema, filterDrawingsForAgent,
   type ApplyMarketSnapshotPayload, type BridgeServerCommand, type CaptureChartResponse,
@@ -56,6 +56,21 @@ export function createCommandHandler(
         };
       }
       case 'draw': {
+        if (payload && typeof payload === 'object' && 'meta' in payload) {
+          const incoming = DrawingIRSchema.parse(payload);
+          if (incoming.meta.author === 'owner' || incoming.meta.private) denyOwner();
+          const item: DrawingIR = {
+            ...incoming,
+            meta: {
+              ...incoming.meta,
+              private: false,
+              untrustedText: true,
+              asOfMs: incoming.meta.asOfMs ?? adapter.getReplayState().asOfMs,
+            },
+          };
+          adapter.addDrawing(item, item.meta.author);
+          return item;
+        }
         if (payload && typeof payload === 'object' &&
             (('author' in payload && payload.author === 'owner') || ('private' in payload && payload.private))) {
           denyOwner();

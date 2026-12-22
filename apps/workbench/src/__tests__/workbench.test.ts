@@ -137,6 +137,29 @@ it('handles all seven commands, isolates owner data and returns schema-valid rea
   await expect(call('draw', { ...input, id: 'x' })).resolves.toMatchObject({
     meta: { author: 'mcp', private: false, untrustedText: true },
   });
+  await expect(call('draw', {
+    id: 'agent-ir',
+    kind: 'trend_line',
+    anchors: [{ timeMs: fromMs, price: 5 }, { timeMs: toMs, price: 6 }],
+    style: { color: '#3b82f6', lineWidth: 2, lineStyle: 'solid' },
+    text: 'Agent thesis',
+    visible: true,
+    locked: false,
+    meta: { author: 'agent', private: false, untrustedText: true, createdAtMs: fromMs, updatedAtMs: fromMs, tag: 'smc' },
+  })).resolves.toMatchObject({
+    id: 'agent-ir',
+    meta: { author: 'agent', private: false, untrustedText: true, tag: 'smc' },
+  });
+  await expect(call('draw', {
+    id: 'spoof-owner',
+    kind: 'text',
+    anchors: [{ timeMs: fromMs, price: 5 }],
+    style: { color: '#fff', lineWidth: 1, lineStyle: 'solid' },
+    visible: true,
+    locked: false,
+    meta: { author: 'owner', private: false, untrustedText: false, createdAtMs: fromMs, updatedAtMs: fromMs },
+  })).rejects.toMatchObject(denied);
+  await expect(call('remove_drawing', { id: 'agent-ir' })).resolves.toEqual({ id: 'agent-ir', removed: true });
   await expect(call('update_drawing', { id: 'x', patch: { text: 'public' } })).resolves.toMatchObject({
     id: 'x', drawing: { text: 'public' },
   });

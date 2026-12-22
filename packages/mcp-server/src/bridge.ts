@@ -19,7 +19,8 @@ import {
 } from './security.js';
 import { workbenchDisconnected, type WorkbenchHub } from './workbenchHub.js';
 
-const MAX_BYTES = 1_048_576;
+const MAX_HTTP_BYTES = 1_048_576;
+const MAX_WS_BYTES = 8 * 1_048_576;
 
 export interface LoopbackBridgeOptions {
   marketCore: MarketCoreService;
@@ -28,6 +29,7 @@ export interface LoopbackBridgeOptions {
   port?: number;
   token?: string;
   allowedOrigins?: readonly string[];
+  maxWsPayloadBytes?: number;
 }
 
 export interface LoopbackBridge {
@@ -65,7 +67,7 @@ function parseJson(text: string): unknown {
 }
 
 function checkBodySize(bytes: number) {
-  if (bytes > MAX_BYTES) throw new JanusServiceError('INVALID_PARAMS', 'Request exceeds 1 MiB', 413);
+  if (bytes > MAX_HTTP_BYTES) throw new JanusServiceError('INVALID_PARAMS', 'Request exceeds 1 MiB', 413);
 }
 
 async function readBody(req: IncomingMessage): Promise<unknown> {
@@ -193,11 +195,20 @@ async function listen(server: Server, host: string, port: number): Promise<numbe
 }
 
 export function createLoopbackBridge({
-  marketCore, workbenchHub, host = '127.0.0.1', port = 0, token = generatePairingToken(), allowedOrigins = [],
+  marketCore,
+  workbenchHub,
+  host = '127.0.0.1',
+  port = 0,
+  token = generatePairingToken(),
+  allowedOrigins = [],
+  maxWsPayloadBytes = MAX_WS_BYTES,
 }: LoopbackBridgeOptions): Promise<LoopbackBridge> {
   assertLoopbackHost(host);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('Bridge port must be an integer between 0 and 65535');
+  }
+  if (!Number.isSafeInteger(maxWsPayloadBytes) || maxWsPayloadBytes < 1) {
+    throw new Error('maxWsPayloadBytes must be a positive safe integer');
   }
   if (!token.trim()) throw new Error('Bridge token cannot be empty');
   // Handle missing Host ourselves so it gets the same JSON 403 as a spoofed Host.
@@ -227,7 +238,7 @@ export function createLoopbackBridge({
       }
     });
 
-    const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BYTES });
+    const sockets = new WebSocketServer({ noServer: true, maxPayload: maxWsPayloadBytes });
     const workbench = workbenchHub && { hub: workbenchHub };
     server.on('upgrade', (req, socket, head) => {
       try {

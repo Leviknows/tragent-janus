@@ -19,8 +19,13 @@ Gives humans a fast, local-first charting, drawing, and bar-replay workbench, an
 | `apps/poc-tradecanvas` | Interactive & Playwright automated 4-gate PoC harness for `@tradecanvas/chart` | **M0 Ready** |
 | `packages/market-core` | Headless Binance/OKX bar & canonical indicator snapshot engine | **M1 Ready** |
 | `packages/mcp-server` | Standard stdio MCP server + `127.0.0.1` loopback WS/HTTP bridge | **M1 Ready** |
-| `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` implementation of `ChartAdapter` | Planned (M2) |
-| `apps/workbench` | Minimal Vite offline-capable charting shell | Planned (M2) |
+| `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` implementation of `ChartAdapter` | **M2 Ready** |
+| `apps/workbench` | Minimal Vite offline-capable charting shell | **M2 Ready** |
+
+## MCP Tools (13 Total, Zero Trading)
+
+- **Read (6)**: `get_bars`, `get_snapshot`, `get_indicators`, `inspect_as_of`, `get_viewport_snapshot`, `capture_chart`
+- **Write (7)**: `set_market`, `draw`, `update_drawing`, `remove_drawing`, `set_marks`, `replay_to`, `exit_replay`
 
 ## Quickstart (M0)
 
@@ -31,6 +36,8 @@ pnpm test
 pnpm typecheck
 pnpm poc:verify   # Automated 4-gate PoC in local Chrome (2x DPR)
 pnpm poc:dev      # Interactive PoC workbench on http://127.0.0.1:5179
+pnpm workbench:dev  # Launch tragent-janus workbench on http://127.0.0.1:5179
+pnpm workbench:e2e  # Full-stack Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
 ```
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for contract and security boundaries.
