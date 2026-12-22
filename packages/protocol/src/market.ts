@@ -25,6 +25,62 @@ export const MarketRefSchema = z.object({
 });
 export type MarketRef = z.infer<typeof MarketRefSchema>;
 
+export function formatMarketId(market: MarketRef): string {
+  const symbol = market.symbol.trim().toUpperCase();
+  const prefix = market.venue === 'okx'
+    ? (market.marketType === 'perp' ? 'OKX_PERP' : 'OKX')
+    : (market.marketType === 'perp' ? 'BINANCE_PERP' : 'BINANCE');
+  return `${prefix}:${symbol}`;
+}
+
+export function parseMarketId(raw: string): MarketRef {
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) throw new Error('Empty market id');
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx === -1) {
+    return MarketRefSchema.parse({ venue: 'binance', marketType: 'spot', symbol: trimmed });
+  }
+  const prefix = trimmed.slice(0, colonIdx);
+  const symbol = trimmed.slice(colonIdx + 1).trim();
+  if (!symbol) throw new Error(`Missing symbol in market id: ${raw}`);
+  switch (prefix) {
+    case 'BINANCE':
+      return MarketRefSchema.parse({ venue: 'binance', marketType: 'spot', symbol });
+    case 'BINANCE_PERP':
+      return MarketRefSchema.parse({ venue: 'binance', marketType: 'perp', symbol });
+    case 'OKX':
+      return MarketRefSchema.parse({ venue: 'okx', marketType: 'spot', symbol });
+    case 'OKX_PERP':
+      return MarketRefSchema.parse({ venue: 'okx', marketType: 'perp', symbol });
+    default:
+      throw new Error(`Unsupported market prefix: ${prefix}`);
+  }
+}
+
+export const SymbolCatalogEntrySchema = z.object({
+  marketId: z.string().min(1).max(96),
+  market: MarketRefSchema,
+  description: z.string().min(1).max(160),
+  exchange: z.string().min(1).max(64),
+  type: z.literal('crypto').default('crypto'),
+  pricePrecision: z.number().int().min(0).max(12).optional(),
+});
+export type SymbolCatalogEntry = z.infer<typeof SymbolCatalogEntrySchema>;
+
+export const MarketQuoteSchema = z.object({
+  marketId: z.string().min(1).max(96),
+  market: MarketRefSchema,
+  last: z.number().finite(),
+  open: z.number().finite().optional(),
+  high: z.number().finite().optional(),
+  low: z.number().finite().optional(),
+  change: z.number().finite().optional(),
+  changePercent: z.number().finite().optional(),
+  volume: z.number().finite().nonnegative().optional(),
+  timeMs: z.number().int().nonnegative(),
+});
+export type MarketQuote = z.infer<typeof MarketQuoteSchema>;
+
 export const BarSchema = z
   .object({
     openMs: z.number().int().nonnegative(),

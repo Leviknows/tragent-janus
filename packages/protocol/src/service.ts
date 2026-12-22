@@ -6,13 +6,25 @@ import {
   SnapshotVersionSchema,
   TimeframeSchema,
   type BarSnapshot,
+  type MarketQuote,
+  type MarketRef,
   type SnapshotVersion,
+  type SymbolCatalogEntry,
 } from './market.js';
 import {
   CanonicalIndicatorKindSchema,
   IndicatorParamValueSchema,
   IndicatorSeriesSchema,
 } from './indicator.js';
+import type {
+  GetMarketAnalysisRequest,
+  GetMarketAnalysisResponse,
+} from './analysis.js';
+import type {
+  LiveStreamEvent,
+  SearchSymbolsRequest,
+  SubscribeBarsRequest,
+} from './stream.js';
 
 export const JanusErrorCodeSchema = z.enum([
   'INVALID_PARAMS',
@@ -108,5 +120,15 @@ export interface MarketCoreService {
   getSnapshot(snapshotVersion: SnapshotVersion): Promise<BarSnapshot | null>;
   getIndicators(req: GetIndicatorsRequest): Promise<GetIndicatorsResponse>;
   inspectAsOf(req: InspectAsOfRequest): Promise<InspectAsOfResponse>;
+  getMarketAnalysis?(req: GetMarketAnalysisRequest): Promise<GetMarketAnalysisResponse>;
+  searchSymbols?(req?: SearchSymbolsRequest): Promise<SymbolCatalogEntry[]>;
+  subscribeBars?(
+    req: Omit<SubscribeBarsRequest, 'subscriptionId'>,
+    onEvent: (event: LiveStreamEvent) => void,
+  ): () => void;
+  subscribeQuotes?(
+    markets: readonly MarketRef[],
+    onQuotes: (quotes: MarketQuote[]) => void,
+  ): () => void;
   close?(): Promise<void>;
 }

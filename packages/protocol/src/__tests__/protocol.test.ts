@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ALL_STRUCTURE_DETECTORS,
+  AnalysisOptionsSchema,
   BarSchema,
   BridgeCommandResultSchema,
+  BridgeQuoteEventFrameSchema,
   BridgeServerCommandSchema,
+  BridgeStreamEventFrameSchema,
   CaptureChartRequestSchema,
   DrawRequestSchema,
   DrawingIRSchema,
@@ -10,15 +14,22 @@ import {
   EventMarkOverlaySchema,
   GetBarsRequestSchema,
   GetIndicatorsRequestSchema,
+  GetMarketAnalysisRequestSchema,
+  GetMarketAnalysisResponseSchema,
   IndicatorSeriesSchema,
   InspectAsOfRequestSchema,
   JanusServiceError,
+  MarketQuoteSchema,
   PriceLineOverlaySchema,
   RemoveDrawingRequestSchema,
   ReplayToRequestSchema,
+  SearchSymbolsRequestSchema,
   SetMarketRequestSchema,
   SetMarksRequestSchema,
   SnapshotMetaSchema,
+  SubscribeBarsRequestSchema,
+  SubscribeQuotesRequestSchema,
+  SymbolCatalogEntrySchema,
   TIMEFRAME_MS,
   UpdateDrawingRequestSchema,
   ViewportSnapshotSchema,
@@ -26,6 +37,8 @@ import {
   canonicalizeSnapshotInput,
   filterDrawingsForAgent,
   filterDrawingsForReplay,
+  formatMarketId,
+  parseMarketId,
   type DrawingIR,
 } from '../index.js';
 
@@ -347,5 +360,114 @@ describe('@tragent-janus/protocol', () => {
       error: { code: 'PRIVACY_VIOLATION', message: 'private owner sketch' },
     });
     expect(fail.ok).toBe(false);
+  });
+
+  it('validates M3 marketId helpers, analysis, catalog, and stream frame schemas', () => {
+    expect(formatMarketId({ venue: 'binance', marketType: 'spot', symbol: 'btcusdt' })).toBe('BINANCE:BTCUSDT');
+    expect(formatMarketId({ venue: 'binance', marketType: 'perp', symbol: 'ETHUSDT' })).toBe('BINANCE_PERP:ETHUSDT');
+    expect(formatMarketId({ venue: 'okx', marketType: 'spot', symbol: 'BTC-USDT' })).toBe('OKX:BTC-USDT');
+    expect(formatMarketId({ venue: 'okx', marketType: 'perp', symbol: 'SOL-USDT-SWAP' })).toBe('OKX_PERP:SOL-USDT-SWAP');
+
+    expect(parseMarketId('BTCUSDT')).toEqual({ venue: 'binance', marketType: 'spot', symbol: 'BTCUSDT' });
+    expect(parseMarketId('BINANCE_PERP:ETHUSDT')).toEqual({ venue: 'binance', marketType: 'perp', symbol: 'ETHUSDT' });
+    expect(parseMarketId('OKX:BTC-USDT')).toEqual({ venue: 'okx', marketType: 'spot', symbol: 'BTC-USDT' });
+    expect(parseMarketId('OKX_PERP:SOL-USDT-SWAP')).toEqual({ venue: 'okx', marketType: 'perp', symbol: 'SOL-USDT-SWAP' });
+    expect(() => parseMarketId('UNKNOWN:BTCUSDT')).toThrow();
+    expect(() => parseMarketId('BINANCE:')).toThrow();
+
+    const opts = AnalysisOptionsSchema.parse({});
+    expect(opts.detectors).toEqual(ALL_STRUCTURE_DETECTORS);
+    expect(opts.maxItemsPerDetector).toBe(50);
+
+    const bySnap = GetMarketAnalysisRequestSchema.parse({ snapshotVersion: VALID_SHA });
+    expect('snapshotVersion' in bySnap).toBe(true);
+    const byQuery = GetMarketAnalysisRequestSchema.parse({ market: MARKET, timeframe: '1h' });
+    expect('market' in byQuery).toBe(true);
+
+    const meta = {
+      snapshotVersion: VALID_SHA,
+      market: MARKET,
+      timeframe: '1h' as const,
+      fromMs: 0,
+      toMs: 3_600_000,
+      asOfMs: null,
+      barCount: 1,
+      hasUnclosedTail: false,
+      gaps: [],
+      generatedAtMs: 4_000_000,
+    };
+    const analysisRes = GetMarketAnalysisResponseSchema.parse({
+      meta,
+      candlePatterns: [
+        {
+          index: 0,
+          openMs: 0,
+          id: 'doji',
+          name: 'Doji',
+          short: 'Doji',
+          direction: 'neutral',
+          kind: 'indecision',
+          bars: 1,
+        },
+      ],
+      sessionVolumeProfiles: [
+        {
+          startIndex: 0,
+          endIndex: 0,
+          startOpenMs: 0,
+          endOpenMs: 0,
+          sessionTimeMs: 0,
+          low: 95,
+          high: 105,
+          rowHeight: 1,
+          totalVolume: 100,
+          poc: 100,
+          valueAreaLow: 98,
+          valueAreaHigh: 102,
+          valueAreaRows: [2, 6],
+          rowCount: 10,
+        },
+      ],
+    });
+    expect(analysisRes.candlePatterns).toHaveLength(1);
+    expect(analysisRes.sessionVolumeProfiles?.[0]?.valueAreaRows).toEqual([2, 6]);
+
+    expect(SymbolCatalogEntrySchema.parse({
+      marketId: 'BINANCE:BTCUSDT',
+      market: { venue: 'binance', marketType: 'spot', symbol: 'BTCUSDT' },
+      description: 'Bitcoin / Tether',
+      exchange: 'Binance',
+    }).type).toBe('crypto');
+
+    const quote = MarketQuoteSchema.parse({
+      marketId: 'BINANCE:BTCUSDT',
+      market: { venue: 'binance', marketType: 'spot', symbol: 'BTCUSDT' },
+      last: 90_000,
+      changePercent: 2.5,
+      timeMs: 4_000_000,
+    });
+    expect(SubscribeBarsRequestSchema.parse({ market: MARKET, timeframe: '1h' }).limit).toBe(320);
+    expect(SubscribeQuotesRequestSchema.parse({ markets: [MARKET] }).markets).toHaveLength(1);
+    expect(SearchSymbolsRequestSchema.parse({}).limit).toBe(40);
+
+    const streamFrame = BridgeStreamEventFrameSchema.parse({
+      type: 'stream_event',
+      subscriptionId: 'sub-1',
+      event: {
+        type: 'live_bar',
+        market: MARKET,
+        timeframe: '1h',
+        bar: { openMs: 0, closeMs: TIMEFRAME_MS['1h'], open: 100, high: 105, low: 95, close: 102, volume: 10, closed: false },
+        meta,
+      },
+    });
+    expect(streamFrame.event.type).toBe('live_bar');
+
+    const quoteFrame = BridgeQuoteEventFrameSchema.parse({
+      type: 'quote_event',
+      subscriptionId: 'q-1',
+      quotes: [quote],
+    });
+    expect(quoteFrame.quotes).toHaveLength(1);
   });
 });

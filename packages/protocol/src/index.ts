@@ -1,5 +1,7 @@
 export * from './market.js';
 export * from './indicator.js';
+export * from './analysis.js';
+export * from './stream.js';
 export * from './drawing.js';
 export * from './overlays.js';
 export * from './replay.js';
