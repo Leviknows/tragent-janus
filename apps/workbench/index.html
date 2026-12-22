@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark" />
+    <title>Janus · 图表工作台</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header id="topbar">
+      <div class="brand">
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+          <path fill="#b6aeff" d="M3 3h10v12l-5 5V8H3z"/>
+          <path fill="#786de1" d="M21 21H11l5-5V4l5-1z"/>
+        </svg>
+        Janus
+      </div>
+      <button id="bridge-status" popovertarget="bridge" aria-label="本机桥连接设置" title="本机桥连接设置">
+        <i class="dot"></i><span id="status-label">离线演示</span>
+        <svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
+      </button>
+      <form id="market-form" class="group">
+        <select id="venue" aria-label="交易所">
+          <option value="binance">Binance</option><option value="okx">OKX</option>
+        </select>
+        <select id="market-type" aria-label="市场类型">
+          <option value="spot">现货</option><option value="perp">永续</option>
+        </select>
+        <input id="symbol" aria-label="交易对" value="BTCUSDT" maxlength="64" required spellcheck="false" autocomplete="off" />
+        <select id="timeframe" aria-label="周期">
+          <option>1m</option><option>5m</option><option>15m</option>
+          <option selected>1h</option><option>4h</option><option>1d</option>
+        </select>
+        <button type="submit" id="load">加载</button>
+      </form>
+      <div id="indicators" class="group" role="group" aria-label="后端指标"></div>
+      <div class="group actions">
+        <button id="replay" popovertarget="replay-popup" aria-label="选择回放时间" title="选择回放时间">
+          <svg viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7.3 7.3 0 1 1 1 6M10 6v4l3 2"/></svg>
+          <span id="replay-badge">回放</span>
+        </button>
+        <button id="exit-replay" hidden>退出回放</button>
+        <button id="private" aria-pressed="false" title="新绘图仅自己可见">
+          <svg viewBox="0 0 20 20"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V6a3 3 0 1 1 6 0v2m-3 4v1"/></svg>
+          私密草图
+        </button>
+        <button id="export" aria-label="导出绘图 JSON" title="导出绘图 JSON（包含私密草图）">
+          <svg viewBox="0 0 20 20"><path d="M10 2v10m-4-4 4 4 4-4M3 12v4q0 1 1 1h12q1 0 1-1v-4"/></svg>
+        </button>
+        <button id="import" aria-label="导入绘图 JSON" title="导入绘图 JSON">
+          <svg viewBox="0 0 20 20"><path d="M10 12V2m-4 4 4-4 4 4M3 12v4q0 1 1 1h12q1 0 1-1v-4"/></svg>
+        </button>
+        <input id="file" type="file" accept=".json,application/json" hidden />
+        <select id="renderer" aria-label="渲染器">
+          <option value="webgl">WebGL 2</option><option value="canvas">Canvas 2D</option>
+        </select>
+      </div>
+    </header>
+    <main id="chart-host" aria-label="市场图表"></main>
+    <form id="bridge" popover>
+      <strong>本机桥</strong>
+      <label>WebSocket 地址<input id="bridge-url" type="text" required placeholder="ws://127.0.0.1:端口" autocomplete="off" /></label>
+      <label>配对令牌<input id="token" type="password" required autocomplete="off" /></label>
+      <button id="connect" type="submit">连接</button>
+      <button id="disconnect" type="button" hidden>断开连接</button>
+      <p id="bridge-feedback" role="status"></p>
+    </form>
+    <form id="replay-popup" popover>
+      <strong>回放到指定时间</strong>
+      <label>截止时间（UTC）<input id="cutoff" type="datetime-local" step="1" required /></label>
+      <button type="submit">开始回放</button>
+    </form>
+    <section id="ai-panel" hidden>
+      <h2>工作台状态</h2>
+      <dl>
+        <dt>本机桥</dt><dd id="connection"></dd>
+        <dt>快照版本</dt>
+        <dd>
+          <code id="version"></code>
+          <button id="copy" aria-label="复制快照版本" title="复制完整快照版本">
+            <svg viewBox="0 0 20 20"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 4V3H3v9h1"/></svg>
+          </button>
+        </dd>
+        <dt>后端指标</dt><dd id="active-studies"></dd>
+      </dl>
+      <h2>绘图</h2>
+      <dl>
+        <dt>公开</dt><dd id="public-count"></dd>
+        <dt>私密</dt><dd id="private-count"></dd>
+      </dl>
+      <div id="janus-external-panel-mount"></div>
+    </section>
+    <div id="notice" role="status" popover="manual"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
