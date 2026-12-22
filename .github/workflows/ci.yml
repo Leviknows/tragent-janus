@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Redline & Protocol Purity Check
+        run: |
+          if grep -rnE "BinanceAdapter|BybitAdapter|KrakenAdapter|ExecutionAdapter|PaperExecutionAdapter|api\.binance\.com|fapi\.binance\.com|www\.okx\.com|stream\.binance\.com|fstream\.binance\.com|ws\.okx\.com|innerHTML|outerHTML|insertAdjacentHTML|eval\(" packages/adapter-tradecanvas/src apps/workbench/src; then
+            echo "::error::Forbidden browser redline pattern detected"
+            exit 1
+          fi
+          node -e "
+            const pkg = JSON.parse(require('fs').readFileSync('packages/protocol/package.json', 'utf8'));
+            const deps = Object.keys(pkg.dependencies ?? {});
+            if (deps.length !== 1 || deps[0] !== 'zod') {
+              console.error('packages/protocol must depend ONLY on zod, found:', deps);
+              process.exit(1);
+            }
+            console.log('Protocol purity OK:', deps);
+          "

@@ -1,8 +1,17 @@
 {
   "name": "@tragent-janus/protocol",
   "version": "0.1.0",
+  "description": "Engine-agnostic Zod v4 protocol contracts for tragent-janus charts, versioned snapshots, indicators, structure analysis, live streams, and DrawingIR.",
   "license": "MIT",
   "type": "module",
+  "files": ["dist"],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": ["trading", "chart", "mcp", "zod", "snapshot", "ohlcv", "ai-agent"],
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

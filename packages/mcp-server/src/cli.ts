@@ -4,7 +4,11 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { MarketCoreService } from '@tragent-janus/protocol';
 import { createLoopbackBridge, type LoopbackBridge } from './bridge.js';
 import { startStdioMcpServer } from './mcp.js';
+import { isAllowedLoopbackOriginHeader } from './security.js';
 import { createWorkbenchHub } from './workbenchHub.js';
+
+const DEFAULT_WORKBENCH_URL = 'http://127.0.0.1:5179';
+const DEFAULT_ALLOWED_ORIGINS = ['http://127.0.0.1:5179', 'http://localhost:5179'];
 
 async function loadMarketCore(): Promise<MarketCoreService> {
   const modName = '@tragent-janus/market-core';
@@ -45,10 +49,19 @@ async function main() {
   let server: McpServer | undefined;
   try {
     if (enabled) {
-      const allowedOrigins = process.env.JANUS_BRIDGE_ALLOWED_ORIGINS
+      const envOrigins = process.env.JANUS_BRIDGE_ALLOWED_ORIGINS
         ?.split(',')
         .map((origin) => origin.trim())
         .filter(Boolean);
+      const rawWorkbench = (process.env.JANUS_WORKBENCH_URL ?? DEFAULT_WORKBENCH_URL).replace(/\/+$/, '');
+      const allowedOrigins = [...(envOrigins?.length ? envOrigins : DEFAULT_ALLOWED_ORIGINS)];
+      let workbenchBase: string | undefined;
+      if (isAllowedLoopbackOriginHeader(rawWorkbench, undefined, [rawWorkbench])) {
+        workbenchBase = rawWorkbench;
+        if (!envOrigins?.length && !allowedOrigins.includes(rawWorkbench)) {
+          allowedOrigins.push(rawWorkbench);
+        }
+      }
       bridge = await createLoopbackBridge({
         marketCore,
         workbenchHub,
@@ -56,7 +69,15 @@ async function main() {
         token: process.env.JANUS_BRIDGE_TOKEN,
         allowedOrigins,
       });
-      process.stderr.write(`Janus bridge ${bridge.url} (${bridge.wsUrl})\nPairing token: ${bridge.token}\n`);
+      const lines = [
+        `Janus bridge ${bridge.url} (${bridge.wsUrl})`,
+        `Pairing token: ${bridge.token}`,
+      ];
+      if (workbenchBase) {
+        const pairUrl = `${workbenchBase}/?bridgeUrl=${encodeURIComponent(bridge.wsUrl)}&token=${encodeURIComponent(bridge.token)}`;
+        lines.push(`Workbench URL: ${pairUrl}`);
+      }
+      process.stderr.write(`${lines.join('\n')}\n`);
     }
     server = await startStdioMcpServer({ marketCore, workbench: workbenchHub });
     await waitForShutdown(server);

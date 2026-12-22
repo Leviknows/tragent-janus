@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "node apps/workbench/scripts/dev-preview.mjs",
+    "mcp:bridge": "node packages/mcp-server/dist/cli.js --bridge --bridge-port 47123",
     "build": "pnpm -r --filter '@tragent-janus/*' build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",

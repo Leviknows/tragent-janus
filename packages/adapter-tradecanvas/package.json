@@ -1,8 +1,17 @@
 {
   "name": "@tragent-janus/adapter-tradecanvas",
   "version": "0.1.0",
+  "description": "Thin zero-trading @tradecanvas/chart ChartWidgetGrid adapter implementing the engine-agnostic tragent-janus ChartAdapter contract.",
   "license": "MIT",
   "type": "module",
+  "files": ["dist"],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": ["tradecanvas", "chart", "candlestick", "adapter", "trading", "ai-agent"],
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

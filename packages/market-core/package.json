@@ -1,8 +1,17 @@
 {
   "name": "@tragent-janus/market-core",
   "version": "0.1.0",
+  "description": "Headless Binance/OKX single-source market engine with SHA-256 versioned snapshots, ref-counted WS streaming, canonical indicators, and headless SMC/pattern analysis.",
   "license": "MIT",
   "type": "module",
+  "files": ["dist"],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": ["binance", "okx", "market-data", "indicators", "smc", "anti-lookahead", "websocket"],
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

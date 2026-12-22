@@ -232,7 +232,7 @@ describe('M1 end-to-end closed loop (market-core + mcp-server)', () => {
 
     const child = spawn(process.execPath, [cliPath, '--bridge', '--bridge-port', '0'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, JANUS_BRIDGE_ALLOWED_ORIGINS: 'http://127.0.0.1:5179' },
+      env: { ...process.env, JANUS_BRIDGE_ALLOWED_ORIGINS: '' },
     });
     onTestFinished(() => { if (!child.killed) child.kill('SIGTERM'); });
 
@@ -267,12 +267,19 @@ describe('M1 end-to-end closed loop (market-core + mcp-server)', () => {
 
     const bridgeUrl = await bridgeReady;
     expect(stderrText).toContain('Pairing token:');
+    expect(stderrText).toContain('Workbench URL: http://127.0.0.1:5179/?bridgeUrl=');
 
     const health = await fetch(`${bridgeUrl}/health`);
     expect(health.status).toBe(200);
     const healthJson = (await health.json()) as { ok: boolean; mode: string };
     expect(healthJson.ok).toBe(true);
     expect(healthJson.mode).toBe('read-only');
+
+    // Default allowed origins permit local workbench (5179) and still reject external origins.
+    const evilHealth = await fetch(`${bridgeUrl}/health`, { headers: { Origin: 'https://evil.example' } });
+    expect(evilHealth.status).toBe(403);
+    const localHealth = await fetch(`${bridgeUrl}/health`, { headers: { Origin: 'http://127.0.0.1:5179' } });
+    expect(localHealth.status).toBe(200);
 
     // Send MCP initialize + tools/list over stdio
     child.stdin.write(
