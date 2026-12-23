@@ -1,6 +1,6 @@
 # tragent-janus
 
-**AI-First open-source financial chart workbench & versioned market/indicator snapshot engine.**
+**Choose TradeCanvas or Vela for your charts.** Janus is a local-first, open-source financial charting workbench. Your AI agent can read the same market snapshot you see, annotate the chart and replay historical bars through the Model Context Protocol (MCP).
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![CI](https://github.com/Leviknows/tragent-janus/actions/workflows/ci.yml/badge.svg)
@@ -8,41 +8,170 @@
 ![MCP Tools: 14](https://img.shields.io/badge/MCP_tools-14_(7R_%2F_7W)-786de1.svg)
 ![Zero Trading](https://img.shields.io/badge/trading_execution-none-emerald.svg)
 
-Gives humans a fast, local-first charting, multi-chart grid, drawing, and bar-replay workbench powered by `@tradecanvas/chart` (zero watermark, `zh-CN` native toolbar), and gives AI agents **100% same-source, same-version** bars, canonical indicators, headless SMC/pattern analysis, collaborative drawings, screenshots, and hard anti-lookahead replay over standard MCP.
+[Quickstart](#quickstart) · [Connect an MCP client](#connect-an-mcp-client) · [Shared features](#shared-features) · [Vela market tools](#vela-market-tools) · [MCP tool reference](#mcp-tools-14-total-zero-trading)
 
-![tragent-janus single native toolbar with live Binance BTCUSDT 1h stream and SMC/pattern dock](./docs/images/workbench-live.png)
+| [TradeCanvas](https://github.com/bonguynvan/tradecanvas) · default | [Vela](https://velacharts.dev) |
+| --- | --- |
+| [![TradeCanvas showing the BTCUSDT hourly chart, VEGAS, RSI and market structure analysis](./docs/images/workbench-tradecanvas.jpg)](./docs/images/workbench-tradecanvas.jpg) | [![Vela showing the same hourly BTCUSDT chart, VEGAS, RSI and ten levels of order book depth](./docs/images/workbench-vela.jpg)](./docs/images/workbench-vela.jpg) |
+| **Analyze price action.** Compare symbols, draw on a synchronized grid and review market structure next to the chart. Customize the native Chinese toolbar with seven UI presets. | **Scan markets and inspect order flow.** Explore heatmaps and compare returns in the Market Hub. Open depth, trade footprint, TPO and price alerts in the sidebar. Save workspaces locally. |
+| `@tradecanvas/chart` · `pnpm dev` · port `5179` | `@luxalgo/vela` · `pnpm dev:vela` · port `5181` |
 
-## Why tragent-janus?
+The two charts show the same Binance BTCUSDT 1-hour snapshot, down to the closing price, VEGAS lines and RSI value. Click either screenshot to enlarge it.
 
-1. **Single-Source SHA-256 Snapshot Parity** — Both the chart and AI MCP read from the same headless local `market-core` service. Every bar window includes explicit `closed`, `closeMs`, `gaps`, `asOfMs`, and an immutable 64-hex SHA-256 `snapshotVersion`. The browser never connects directly to Binance or OKX (enforced at the browser kernel level via CSP `connect-src 'self' ws://127.0.0.1:*`).
-2. **Hard Anti-Lookahead Replay** — `replay_to(as_of_ms)` truncates bars strictly to closed candles (`closeMs <= asOfMs`) across REST, WS, canonical indicators, structure analysis, drawings, and event marks, while suppressing live ticks, watchlist quotes, compare series, and cached `symbolInfo` panels.
-3. **Headless SMC & Pattern Analysis** — `get_market_analysis` runs 5 pure-function detectors from `@tradecanvas/core` on the exact snapshot version (`candle_patterns` / 64 candlestick patterns, `fair_value_gaps`, `order_blocks`, `divergences`, `session_volume_profiles`), with matching visual overlays on the chart.
-4. **Human–AI Canvas Safety & Privacy** — Drawings carry `author: 'owner' | 'agent' | 'mcp'`, `private`, and `untrustedText` metadata. Private owner sketches never leak to MCP, `capture_chart`, or secondary grid cells. Local bridges bind strictly to `127.0.0.1` with DNS-rebinding Host/Origin checks and constant-time SHA-256 token verification.
-5. **Zero Trading Execution & Engine-Agnostic Protocol** — No order placement, matching, position ledger, or exchange API secrets. `@tragent-janus/protocol` depends only on `zod`, making it straightforward to mount `tragent-janus` as the sensory shell for any trading agent or add alternative chart engines (e.g., Lightweight Charts v5).
+<details>
+<summary>More screenshots · TradeCanvas grid and replay · Vela Market Hub</summary>
 
-| Multi-Chart Grid (`1x1` – `3x3`, Synced Crosshair/Time) | Hard Anti-Lookahead Replay (`closeMs <= asOfMs`) |
-| :---: | :---: |
-| ![Multi-chart grid](./docs/images/workbench-grid.png) | ![Anti-lookahead replay](./docs/images/workbench-replay.png) |
+| TradeCanvas · synchronized grid | TradeCanvas · bar replay |
+| --- | --- |
+| [![TradeCanvas multi-chart grid](./docs/images/workbench-grid.png)](./docs/images/workbench-grid.png) | [![TradeCanvas replay with a historical cutoff](./docs/images/workbench-replay.png)](./docs/images/workbench-replay.png) |
 
-## 30-Second Quickstart
+| Vela · 24-hour market heatmap | Vela · 30-day return comparison |
+| --- | --- |
+| [![Vela Market Hub grouped by venue and market type](./docs/images/workbench-vela-hub.jpg)](./docs/images/workbench-vela-hub.jpg) | [![Vela comparing BTC, ETH and SOL returns, drawdowns and correlations](./docs/images/workbench-vela-compare.jpg)](./docs/images/workbench-vela-compare.jpg) |
 
-### 1. Live Preview (Human Workbench + Local Bridge)
+</details>
+
+## Quickstart
+
+Install Node.js 22 or later and pnpm 11.4.0. Run these commands once from the repository root.
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
-pnpm dev
 ```
 
-`pnpm dev` starts `market-core`, the `127.0.0.1` loopback bridge, and Vite on `http://127.0.0.1:5179`, printing a pre-paired `PREVIEW_URL` with live Binance/OKX streaming, canonical `J·VEGAS` + `J·RSI 14`, watchlist, 7 UI presets, and SMC/pattern analysis.
+Choose the engine at launch. For a standalone preview, run one command below. To control the chart from an agent, skip the preview and [connect an MCP client](#connect-an-mcp-client).
 
-For the sibling **Vela Edition** (`@luxalgo/vela`, Apache-2.0, WebGL2 engine, native right icon sidebar, dual-pane symbol search, and unified three-column indicator library):
+| Live preview | Run one command | Default page |
+| --- | --- | --- |
+| TradeCanvas | `pnpm dev` | `http://127.0.0.1:5179` |
+| Vela | `pnpm dev:vela` | `http://127.0.0.1:5181` |
+
+Open the printed **`PREVIEW_URL`** for live Binance and OKX data. The bare `WORKBENCH_URL` opens an offline demo. Keep the paired URL private because it contains a token.
+
+## Connect an MCP client
+
+Both engines support the same [14 MCP tools](#mcp-tools-14-total-zero-trading). The client launches the Janus server over **stdio**. Its local WebSocket bridge connects the server to your chart.
+
+### 1. Start the chart UI
+
+Stop any standalone preview first. It uses its own bridge. Run **one** UI command below and leave it running. Set `JANUS_WORKBENCH_URL` on the **MCP server process** to match the page Vite serves.
+
+| Engine | UI only | `JANUS_WORKBENCH_URL` |
+| --- | --- | --- |
+| TradeCanvas | `pnpm workbench:dev` | `http://127.0.0.1:5179` (default) |
+| Vela | `pnpm workbench:vela:dev` | `http://127.0.0.1:5181` |
+
+If Vite chooses another port, use its actual origin. Port `47123` in the examples belongs to the bridge and stays the same for either engine.
+
+### 2. Configure one client
+
+Choose one example. Run the Bash commands from the repository root in a second terminal. For JSON or TOML, replace `/ABSOLUTE/PATH/TO/tragent-janus` with your checkout path. To switch engines later, change the UI command and `JANUS_WORKBENCH_URL` together, then restart the MCP server.
+
+<details open>
+<summary><strong>Codex</strong> · CLI or <code>~/.codex/config.toml</code></summary>
+
+**TradeCanvas**
 
 ```bash
-pnpm dev:vela
+codex mcp add tragent-janus -- \
+  node "$PWD/packages/mcp-server/dist/cli.js" --bridge --bridge-port 47123
 ```
 
-Open the printed `PREVIEW_URL` to pair the Vela workbench with the local bridge. Keep the token private. Opening the bare `WORKBENCH_URL` instead starts a deterministic offline demo. The default Vela port is 5181.
+**Vela**
+
+```bash
+codex mcp add tragent-janus --env JANUS_WORKBENCH_URL=http://127.0.0.1:5181 -- \
+  node "$PWD/packages/mcp-server/dist/cli.js" --bridge --bridge-port 47123
+```
+
+For manual configuration, this example targets Vela. Change `5181` to `5179` for TradeCanvas.
+
+```toml
+[mcp_servers.tragent-janus]
+command = "node"
+args = [
+  "/ABSOLUTE/PATH/TO/tragent-janus/packages/mcp-server/dist/cli.js",
+  "--bridge", "--bridge-port", "47123"
+]
+env = { JANUS_WORKBENCH_URL = "http://127.0.0.1:5181" }
+```
+
+</details>
+
+<details>
+<summary><strong>Claude Code</strong> · CLI</summary>
+
+**TradeCanvas**
+
+```bash
+claude mcp add tragent-janus -- \
+  node "$PWD/packages/mcp-server/dist/cli.js" --bridge --bridge-port 47123
+```
+
+**Vela**
+
+```bash
+claude mcp add tragent-janus -e JANUS_WORKBENCH_URL=http://127.0.0.1:5181 -- \
+  node "$PWD/packages/mcp-server/dist/cli.js" --bridge --bridge-port 47123
+```
+
+</details>
+
+<details>
+<summary><strong>Cursor</strong> · <code>.cursor/mcp.json</code></summary>
+
+This example targets Vela. Change `5181` to `5179` for TradeCanvas.
+
+```json
+{
+  "mcpServers": {
+    "tragent-janus": {
+      "command": "node",
+      "args": [
+        "/ABSOLUTE/PATH/TO/tragent-janus/packages/mcp-server/dist/cli.js",
+        "--bridge",
+        "--bridge-port",
+        "47123"
+      ],
+      "env": {
+        "JANUS_WORKBENCH_URL": "http://127.0.0.1:5181"
+      }
+    }
+  }
+}
+```
+
+</details>
+
+### 3. Pair the page and verify the connection
+
+Start or restart the server in your MCP client. Open the **Workbench URL** from the server's stderr log. It includes the bridge address and a private pairing token. If the page is already open, you can also enter the WebSocket address and token in **本机桥连接设置**.
+
+For a quick check, select **回放 → 倒退 12 根** to rewind 12 bars. Send this prompt to your agent.
+
+> Call `get_viewport_snapshot` with `{"includeBars": false}`. Show the market, timeframe, replay cutoff in UTC and first 12 characters of `viewport.snapshotVersion`.
+
+Compare the result with the chart. The version stays fixed while replay is paused. Select **回放 → 退出回放** to resume live data.
+
+<details>
+<summary>Pairing and connection settings</summary>
+
+- If the client hides stderr, set a private `JANUS_BRIDGE_TOKEN` in the server environment and pair manually with `ws://127.0.0.1:47123/ws`. Keep the token out of version control.
+- By default the bridge accepts the TradeCanvas loopback origins and automatically includes a valid `JANUS_WORKBENCH_URL`. If you set `JANUS_BRIDGE_ALLOWED_ORIGINS`, include the exact UI origin in that comma-separated list.
+- Each bridge controls the most recently paired page. To control both engines at once, give each server its own MCP name, bridge port and workbench URL. Pair each page with its corresponding bridge.
+
+</details>
+
+## Shared features
+
+- **Versioned data.** Both adapters use `market-core` for Binance and OKX bars, canonical indicators and market structure analysis. Each snapshot records `closed`, `closeMs`, `gaps`, `asOfMs` and a SHA-256 `snapshotVersion`. The browser talks to the local bridge. Node handles exchange connections.
+- **Replay.** `replay_to` includes only bars with `closeMs <= asOfMs`. It pauses live updates and hides future drawings and marks. Indicators and analysis use the same cutoff.
+- **Market analysis.** `get_market_analysis` uses `@tradecanvas/core` with either chart engine to detect 64 candlestick patterns, fair value gaps, order blocks, divergences and session volume profiles.
+- **Drawing privacy.** Owner-private drawings stay out of MCP reads, chart captures and secondary grid cells. You can share public drawings and marks with an agent.
+- **No trade execution.** The 14 tools read data and control charts. Janus has no order entry, position ledger or exchange API key fields.
+
+## Vela market tools
 
 | Vela control | What you can do |
 |---|---|
@@ -56,49 +185,6 @@ Open the printed `PREVIEW_URL` to pair the Vela workbench with the local bridge.
 | 回放 | Rewind or select a UTC cutoff, step by one bar or play at 0.5× to 4×. Every step waits for a bounded snapshot. |
 
 The mobile bar includes the Hub. The **更多** menu contains the panels and replay settings. Only connected sessions use exchange quotes, depth, public trades and price alerts. Replay pauses those feeds and hides live comparisons. The Hub labels synthetic demo prices explicitly. See [Vela data boundaries](./ARCHITECTURE.md#vela-market-tools) for details.
-
-### 2. Connect an AI Agent over stdio MCP
-
-Run the chart shell in one terminal (`pnpm workbench:dev` on `http://127.0.0.1:5179`), and configure your MCP client to launch `tragent-janus-mcp --bridge --bridge-port 47123`. The CLI prints `Janus bridge ...`, `Pairing token: ...`, and a ready-to-open `Workbench URL: http://127.0.0.1:5179/?bridgeUrl=...&token=...` on `stderr` (never polluting stdio `stdout`).
-
-**Claude Code**
-
-```bash
-claude mcp add tragent-janus -- node /ABSOLUTE/PATH/TO/tragent-janus/packages/mcp-server/dist/cli.js --bridge --bridge-port 47123
-```
-
-**Cursor (`.cursor/mcp.json`)**
-
-```json
-{
-  "mcpServers": {
-    "tragent-janus": {
-      "command": "node",
-      "args": [
-        "/ABSOLUTE/PATH/TO/tragent-janus/packages/mcp-server/dist/cli.js",
-        "--bridge",
-        "--bridge-port",
-        "47123"
-      ]
-    }
-  }
-}
-```
-
-**Codex (`~/.codex/config.toml`)**
-
-```toml
-[mcp_servers.tragent-janus]
-command = "node"
-args = [
-  "/ABSOLUTE/PATH/TO/tragent-janus/packages/mcp-server/dist/cli.js",
-  "--bridge",
-  "--bridge-port",
-  "47123"
-]
-```
-
-> **Tip**: Set `JANUS_BRIDGE_TOKEN` for a stable pairing token across restarts, `JANUS_WORKBENCH_URL` to change the printed workbench URL, or `JANUS_BRIDGE_ALLOWED_ORIGINS` to override allowed loopback origins (defaults to `http://127.0.0.1:5179` and `http://localhost:5179`).
 
 ## MCP Tools (14 Total, Zero Trading)
 
@@ -127,24 +213,24 @@ args = [
 | `packages/market-core` | Headless Binance/OKX REST + ref-counted WS streaming, rate-limit guard, canonical indicators, 5 `@tradecanvas/core` analyzers, 31-symbol catalog |
 | `packages/mcp-server` | Standard stdio MCP server (14 tools) + `127.0.0.1` loopback HTTP/WS bridge & stream relay |
 | `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` `ChartWidgetGrid` implementation of `ChartAdapter` |
-| `packages/adapter-vela` | Sibling `@luxalgo/vela` (Apache-2.0) `VelaWorkspace` implementation of `ChartAdapter` with `NOTICE`, 100% `zh-CN` overlay, local SVG symbol icons, and optional `ScriptingEngine` hook (zero AGPL `vela-pinets`) |
+| `packages/adapter-vela` | `@luxalgo/vela` implementation of `ChartAdapter` using `VelaWorkspace`, Chinese localization, local SVG symbol icons and an optional `ScriptingEngine` hook |
 | `apps/workbench` | Single native TradeCanvas toolbar shell with CSP loopback lock, watchlist, 7 UI presets, and `#janus-external-panel-mount` |
-| `apps/workbench-vela` | Sibling Vela shell (`5181`) with CSP loopback lock, native right icon sidebar, dual-pane symbol search, three-column `'indicators'` slot override library, and `#janus-external-panel-mount` |
+| `apps/workbench-vela` | Vela workbench with the Market Hub, dual-pane symbol search, three-column indicator library, sidebar tools and `#janus-external-panel-mount` |
 | `apps/poc-tradecanvas` | Automated 4-gate TradeCanvas PoC harness |
 | `apps/poc-vela` | Automated 4-gate Vela PoC harness |
 
 ## External Host Integration Slots
 
-`tragent-janus` deliberately contains zero order-execution logic. External trading agents mount via two decoupled seams:
+Both workbenches support two ways to display agent output.
 
-1. **Overlay slot**: push entry / stop-loss / take-profit `priceLines` and grouped event `marks` via `set_marks`.
-2. **Panel slot**: mount external chat, review, or strategy UI into `#janus-external-panel-mount` inside the collapsible right-side dock panel.
+1. Use `set_marks` to add entry, stop-loss and take-profit `priceLines` or grouped event `marks` to the chart.
+2. Mount a chat, review or strategy interface in `#janus-external-panel-mount` inside the collapsible side panel.
 
 ## Testing & Verification
 
 ```bash
-pnpm build          # Compile all packages and Vite apps
-pnpm typecheck      # Strict TypeScript checks across the monorepo
+pnpm build               # Compile all packages and Vite apps
+pnpm typecheck           # Strict TypeScript checks across the monorepo
 pnpm test                # Unit & integration tests (Vitest)
 pnpm workbench:e2e       # 16-assertion TradeCanvas real Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
 pnpm workbench:vela:e2e  # 21-assertion Vela real Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
@@ -160,7 +246,7 @@ pnpm mcp:bridge          # Start standalone MCP stdio + loopback bridge on port 
 ## Acknowledgments
 
 - **[TradeCanvas](https://github.com/bonguynvan/tradecanvas)** (`@tradecanvas/chart` and `@tradecanvas/core`, MIT License) — default charting engine, native toolbar/drawing SVG icons, and pure headless candlestick pattern & SMC detectors.
-- **[Vela](https://github.com/LuxAlgo/Vela)** (`@luxalgo/vela`, Apache-2.0 License) — optional sibling WebGL2 charting engine and workspace chrome (attribution preserved in-chart and in [`packages/adapter-vela/NOTICE`](./packages/adapter-vela/NOTICE); no AGPL `@luxalgo/vela-pinets` bundled).
+- **[Vela](https://github.com/LuxAlgo/Vela)** (`@luxalgo/vela`, Apache-2.0 License) — WebGL2 and Canvas 2D chart rendering, workspace and UI components. Janus preserves the chart attribution and [Vela NOTICE](./packages/adapter-vela/NOTICE) and excludes `@luxalgo/vela-pinets`.
 - **[Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk)** (`@modelcontextprotocol/sdk`) — stdio MCP server transport and protocol primitives.
 - **[Zod](https://github.com/colinhacks/zod)** (`zod`) — runtime schema validation for `@tragent-janus/protocol`.
 
