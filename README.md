@@ -1,6 +1,8 @@
 # tragent-janus
 
-**Choose TradeCanvas or Vela for your charts.** Janus is a local-first, open-source financial charting workbench. Your AI agent can read the same market snapshot you see, annotate the chart and replay historical bars through the Model Context Protocol (MCP).
+**AI-First financial charting with your choice of TradeCanvas or Vela.**
+
+Janus is an open-source workbench that runs locally. Connect an AI agent through the Model Context Protocol (MCP) to **read your chart annotations**, **draw trendlines and price zones** directly on the chart, and **analyze price action** using the same versioned candles and indicators you see. Annotations you mark private stay hidden from the agent.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![CI](https://github.com/Leviknows/tragent-janus/actions/workflows/ci.yml/badge.svg)
@@ -8,7 +10,7 @@
 ![MCP Tools: 14](https://img.shields.io/badge/MCP_tools-14_(7R_%2F_7W)-786de1.svg)
 ![Zero Trading](https://img.shields.io/badge/trading_execution-none-emerald.svg)
 
-[Quickstart](#quickstart) · [Connect an MCP client](#connect-an-mcp-client) · [Shared features](#shared-features) · [Vela market tools](#vela-market-tools) · [MCP tool reference](#mcp-tools-14-total-zero-trading)
+[Quickstart](#quickstart) · [Connect an MCP client](#connect-an-mcp-client) · [Try an AI chart review](#try-an-ai-chart-review) · [Shared features](#shared-features) · [Vela market tools](#vela-market-tools) · [MCP tool reference](#mcp-tools-14-total-zero-trading)
 
 | [TradeCanvas](https://github.com/bonguynvan/tradecanvas) · default | [Vela](https://velacharts.dev) |
 | --- | --- |
@@ -163,6 +165,14 @@ Compare the result with the chart. The version stays fixed while replay is pause
 
 </details>
 
+## Try an AI chart review
+
+After [pairing either workbench](#connect-an-mcp-client), draw a horizontal line at a support level on the primary chart. Leave the line non-private and ask your agent to review it.
+
+> Read the support line I drew and tell me its exact price. Among the last 50 completed candles, find the first one that closed below that line. Mark it with a vertical line and compare its volume with the previous candle’s. If none closed below support, leave the chart unchanged.
+
+The agent reads your notes and the time and price coordinates of your drawings with `get_viewport_snapshot`. It can pass `viewport.snapshotVersion` to `get_indicators` or `get_market_analysis` to analyze the same candles, then call `draw` to mark its findings on your chart.
+
 ## Shared features
 
 - **Versioned data.** Both adapters use `market-core` for Binance and OKX bars, canonical indicators and market structure analysis. Each snapshot records `closed`, `closeMs`, `gaps`, `asOfMs` and a SHA-256 `snapshotVersion`. The browser talks to the local bridge. Node handles exchange connections.
@@ -195,10 +205,10 @@ The mobile bar includes the Hub. The **更多** menu contains the panels and rep
 | | `get_indicators` | Compute canonical indicators (`sma`, `ema`, `vegas`, `rsi`, `macd`, `boll`, `atr`, `vwap`) |
 | | `inspect_as_of` | Inspect closed bars & canonical indicators at an `asOfMs` cutoff |
 | | `get_market_analysis` | Headless SMC & 64 candlestick pattern analysis (`FVG`, `OB`, `divergence`, `SVP`) |
-| | `get_viewport_snapshot` | Read active viewport bars, indicators, marks, and non-private drawings |
+| | `get_viewport_snapshot` | Read bars, indicators, marks and non-private chart annotations, including text and time/price coordinates |
 | | `capture_chart` | Capture a crisp 2× DPR PNG/WebP chart image (hides private owner sketches) |
 | **Write (7)** | `set_market` | Switch workbench market, timeframe, and canonical indicators |
-| | `draw` | Add an `agent` or `mcp` drawing (`untrustedText: true`) |
+| | `draw` | Add trendlines, price levels, rectangles or notes as `agent` or `mcp` drawings (`untrustedText: true`) |
 | | `update_drawing` | Incrementally patch a public drawing (blocks private owner drawings) |
 | | `remove_drawing` | Remove a public drawing by ID |
 | | `set_marks` | Push external `priceLines` (`entry`/`stop_loss`/`take_profit`) and event `marks` |
