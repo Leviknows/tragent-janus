@@ -6,11 +6,14 @@
     "dev": "vite --host 127.0.0.1 --port 5181",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
     "e2e": "node scripts/e2e-verify.mjs"
   },
   "dependencies": {
+    "@luxalgo/vela-ui": "0.4.7",
     "@tragent-janus/adapter-vela": "workspace:*",
-    "@tragent-janus/protocol": "workspace:*"
+    "@tragent-janus/protocol": "workspace:*",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1",

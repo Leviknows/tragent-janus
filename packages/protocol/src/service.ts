@@ -8,6 +8,8 @@ import {
   type BarSnapshot,
   type MarketQuote,
   type MarketRef,
+  type OrderBook,
+  type RecentTrades,
   type SnapshotVersion,
   type SymbolCatalogEntry,
 } from './market.js';
@@ -57,6 +59,12 @@ export const GetBarsRequestSchema = z.object({
   includeUnclosed: z.boolean().default(true),
 });
 export type GetBarsRequest = z.infer<typeof GetBarsRequestSchema>;
+
+// Live only. Never silently ignore a historical cutoff.
+export const LiveMarketRequestSchema = z.strictObject({
+  market: MarketRefSchema.extend({ symbol: z.string().max(64).regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/) }).strict(),
+});
+export type LiveMarketRequest = z.infer<typeof LiveMarketRequestSchema>;
 
 export const GetIndicatorsBySnapshotRequestSchema = z.object({
   snapshotVersion: SnapshotVersionSchema,
@@ -117,6 +125,8 @@ export class JanusServiceError extends Error {
 
 export interface MarketCoreService {
   getBars(req: GetBarsRequest): Promise<BarSnapshot>;
+  getOrderBook?(req: LiveMarketRequest): Promise<OrderBook>;
+  getRecentTrades?(req: LiveMarketRequest): Promise<RecentTrades>;
   getSnapshot(snapshotVersion: SnapshotVersion): Promise<BarSnapshot | null>;
   getIndicators(req: GetIndicatorsRequest): Promise<GetIndicatorsResponse>;
   inspectAsOf(req: InspectAsOfRequest): Promise<InspectAsOfResponse>;

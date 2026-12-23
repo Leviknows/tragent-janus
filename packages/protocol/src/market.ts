@@ -81,6 +81,55 @@ export const MarketQuoteSchema = z.object({
 });
 export type MarketQuote = z.infer<typeof MarketQuoteSchema>;
 
+// Keep exchange decimals intact. Consumers copy prices and derive display totals separately.
+const positiveDecimal = z.string().max(40).regex(/^\d+(?:\.\d+)?$/).refine(value => Number(value) > 0);
+const bookSide = z.array(z.tuple([positiveDecimal, positiveDecimal])).min(1).max(20);
+export const OrderBookSchema = z.object({
+  market: MarketRefSchema,
+  receivedAtMs: z.number().int().nonnegative(),
+  // Binance spot snapshots only provide an update ID, no event timestamp.
+  eventMs: z.number().int().nonnegative().nullable(),
+  bids: bookSide,
+  asks: bookSide,
+}).refine(({ bids, asks }) =>
+  Number(bids[0]?.[0]) < Number(asks[0]?.[0]) &&
+  bids.every(([price], i) => i === 0 || Number(price) < Number(bids[i - 1]![0])) &&
+  asks.every(([price], i) => i === 0 || Number(price) > Number(asks[i - 1]![0])),
+  'Expected a non-crossed book ordered best first');
+export type OrderBook = z.infer<typeof OrderBookSchema>;
+
+const publicTrade = z.object({
+  id: z.string().max(40).regex(/^(0|[1-9]\d*)$/),
+  timeMs: z.number().int().positive(),
+  side: z.enum(['buy', 'sell']),
+  price: positiveDecimal,
+  size: positiveDecimal,
+});
+export type PublicTrade = z.infer<typeof publicTrade>;
+
+// Both sides of the bridge consume the same bounded, newest-first sample.
+// IDs can exceed Number.MAX_SAFE_INTEGER. Break millisecond ties as decimal strings.
+export const RecentTradesSchema = z.object({
+  market: MarketRefSchema,
+  receivedAtMs: z.number().int().positive(),
+  trades: z.array(publicTrade).max(100),
+}).transform(({ market, receivedAtMs, trades }, ctx) => {
+  const unique = new Map<string, PublicTrade>();
+  for (const trade of trades) {
+    const previous = unique.get(trade.id);
+    if (trade.timeMs > receivedAtMs + 5_000 || (previous &&
+        (previous.timeMs !== trade.timeMs || previous.side !== trade.side ||
+         previous.price !== trade.price || previous.size !== trade.size))) {
+      ctx.addIssue({ code: 'custom', message: 'Invalid public trade' });
+      return z.NEVER;
+    }
+    unique.set(trade.id, trade);
+  }
+  return { market, receivedAtMs, trades: [...unique.values()].sort((a, b) =>
+    b.timeMs - a.timeMs || b.id.length - a.id.length || b.id.localeCompare(a.id)) };
+});
+export type RecentTrades = z.infer<typeof RecentTradesSchema>;
+
 export const BarSchema = z
   .object({
     openMs: z.number().int().nonnegative(),

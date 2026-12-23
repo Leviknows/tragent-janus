@@ -1,0 +1,18 @@
+.janus-tools { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.janus-tools :is(form, article) { display: grid; gap: 8px; }
+.janus-tools strong { font-size: 13px; font-weight: 590; }
+.janus-tools article { padding: 14px 2px; gap: 4px; border-top: 1px solid var(--janus-line); }
+.janus-tools article span, .janus-tools button:disabled { color: var(--janus-secondary); }
+.janus-tools article[data-state=active] .jt-state { color: var(--janus-up); }
+.janus-tools article[data-state=fired] .jt-state { color: var(--janus-warn); }
+.janus-tools .jt-actions, .janus-tools .jt-entry { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.janus-tools .jt-entry input { flex: 1; height: 32px; padding-inline: 9px; border: 1px solid var(--janus-line); background: var(--janus-raised); }
+.janus-tools .jt-actions button, .janus-tools .jt-submit, .janus-tools .jt-quote {
+  min-height: 28px; padding-inline: 10px; background: var(--janus-hover);
+}
+.janus-tools .jt-submit, .janus-tools .jt-actions button:first-child { color: var(--janus-action); background: var(--janus-selected); }
+.janus-tools .jt-submit { height: 32px; }
+.janus-tools .jt-actions button:last-child { margin-left: auto; background: transparent; color: var(--janus-down); }
+.janus-tools .jt-quote { text-align: left; font-size: 15px; padding: 7px 0; background: transparent; }
+.janus-tools button:not(:disabled):hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.janus-tools button:disabled { opacity: .65; cursor: default; }

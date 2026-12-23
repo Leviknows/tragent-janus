@@ -2,6 +2,8 @@ import {
   BarSchema,
   JanusServiceError,
   MarketQuoteSchema,
+  OrderBookSchema,
+  RecentTradesSchema,
   TIMEFRAME_MS,
   formatMarketId,
   type Bar,
@@ -9,6 +11,8 @@ import {
   type MarketQuote,
   type MarketRef,
   type MarketType,
+  type OrderBook,
+  type RecentTrades,
   type Timeframe,
   type Venue,
 } from '@tragent-janus/protocol';
@@ -136,6 +140,65 @@ function tickerUrl({ venue, marketType, symbol }: MarketRef): URL {
   return url;
 }
 
+function liveMarketUrl({ venue, marketType, symbol }: MarketRef, feed: 'depth' | 'trades'): URL {
+  if (venue === 'okx') {
+    const url = new URL(feed === 'depth'
+      ? 'https://www.okx.com/api/v5/market/books'
+      : 'https://www.okx.com/api/v5/market/trades');
+    url.searchParams.set('instId', normalizeOkxSymbol(symbol, marketType));
+    if (feed === 'depth') url.searchParams.set('sz', '20');
+    else url.searchParams.set('limit', '100');
+    return url;
+  }
+  const url = new URL(marketType === 'spot'
+    ? 'https://api.binance.com/api/v3/' + feed
+    : 'https://fapi.binance.com/fapi/v1/' + feed);
+  url.searchParams.set('symbol', normalizeBinanceSymbol(symbol));
+  url.searchParams.set('limit', feed === 'depth' ? '20' : '100');
+  return url;
+}
+
+function parseOrderBook(market: MarketRef, payload: unknown, receivedAtMs: number): OrderBook {
+  const okx = market.venue === 'okx';
+  const row = okx && Array.isArray(payload) ? payload[0] : payload;
+  if (!row || typeof row !== 'object') throw upstream('Invalid order book');
+  const book = row as Record<string, unknown>;
+  function levels(side: unknown) {
+    if (!Array.isArray(side) || side.length > 20) throw upstream('Invalid order book side');
+    // OKX appends two extra fields (reserved and order count).
+    return side.map(level => Array.isArray(level) ? level.slice(0, 2) : level);
+  }
+  const result = OrderBookSchema.safeParse({
+    market, receivedAtMs,
+    eventMs: okx ? numeric(book.ts) : market.marketType === 'perp' ? numeric(book.E) : null,
+    bids: levels(book.bids), asks: levels(book.asks),
+  });
+  if (!result.success) throw upstream('Invalid order book');
+  return result.data;
+}
+
+function parseTrades(market: MarketRef, payload: unknown, receivedAtMs: number): RecentTrades {
+  if (!Array.isArray(payload) || payload.length > 100) throw upstream('Invalid trade sample');
+  const instId = market.venue === 'okx' ? normalizeOkxSymbol(market.symbol, market.marketType) : null;
+  const trades = payload.map(row => {
+    if (!row || typeof row !== 'object') throw upstream('Invalid trade');
+    if (instId) {
+      if (row.instId !== instId) throw upstream('Mismatched trade market');
+      return { id: row.tradeId, timeMs: numeric(row.ts), side: row.side, price: row.px, size: row.sz };
+    }
+    if (!Number.isSafeInteger(row.id) || typeof row.isBuyerMaker !== 'boolean') {
+      throw upstream('Invalid trade identifier or direction');
+    }
+    return {
+      id: String(row.id), timeMs: row.time, side: row.isBuyerMaker ? 'sell' : 'buy',
+      price: row.price, size: row.qty,
+    };
+  });
+  const result = RecentTradesSchema.safeParse({ market, receivedAtMs, trades });
+  if (!result.success) throw upstream('Invalid trade sample');
+  return result.data;
+}
+
 function parseQuote(market: MarketRef, payload: unknown, nowMs: number): MarketQuote {
   const okx = market.venue === 'okx';
   const row = okx && Array.isArray(payload) ? payload[0] : payload;
@@ -165,10 +228,13 @@ export function createExchangeClient({
 
   // Two distinct windows can share a REST page. Only the raw rows are
   // shared, since each caller still has its own clock and replay cutoff.
-  function getPage(venue: Venue, url: URL): Promise<unknown> {
+  function getPage(venue: Venue, url: URL, background = false): Promise<unknown> {
     const existing = pages.get(url.href);
     if (existing) return existing;
-    const page = loadPage(venue, url).finally(() => pages.delete(url.href));
+    const signal = background
+      ? AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)])
+      : controller.signal;
+    const page = loadPage(venue, url, signal, background).finally(() => pages.delete(url.href));
     pages.set(url.href, page);
     return page;
   }
@@ -210,6 +276,16 @@ export function createExchangeClient({
     return parseQuote(market, payload, now());
   }
 
+  async function fetchOrderBook(market: MarketRef): Promise<OrderBook> {
+    const payload = await getPage(market.venue, liveMarketUrl(market, 'depth'), true);
+    return parseOrderBook(market, payload, now());
+  }
+
+  async function fetchRecentTrades(market: MarketRef): Promise<RecentTrades> {
+    const payload = await getPage(market.venue, liveMarketUrl(market, 'trades'), true);
+    return parseTrades(market, payload, now());
+  }
+
   async function fetchBars(req: GetBarsRequest, nowMs = now()): Promise<Bar[]> {
     const effectiveNowMs = Math.min(req.asOfMs ?? nowMs, nowMs);
     let endMs = req.asOfMs == null ? req.toMs : Math.min(req.toMs ?? Infinity, effectiveNowMs);
@@ -240,7 +316,7 @@ export function createExchangeClient({
     return Array.from(byTime.values()).sort((a, b) => a.openMs - b.openMs);
   }
 
-  return { fetchBars, fetchQuote, close: () => controller.abort() };
+  return { fetchBars, fetchQuote, fetchOrderBook, fetchRecentTrades, close: () => controller.abort() };
 }
 
 export function createExchangeFetcher(options: ExchangeOptions = {}) {

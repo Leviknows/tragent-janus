@@ -10,7 +10,11 @@ export interface SymbolDialogDeps {
   onSelect: (market: MarketRef) => void;
   getFavorites?: () => Set<string>;
   onFavoritesChange?: (favorites: Set<string>) => void;
+  searchRemote?: (query: string) => Promise<SymbolCatalogEntry[]>;
+  onOpenMarketHub?: () => void;
 }
+
+interface SymbolMode { offline: boolean; replayActive: boolean; disconnected?: boolean }
 
 export interface SymbolDialogHandle {
   open(seed?: string): void;
@@ -19,11 +23,57 @@ export interface SymbolDialogHandle {
   setCatalog(entries: readonly SymbolCatalogEntry[]): void;
   setCurrentMarket(market: MarketRef): void;
   setQuotes(quotes: ReadonlyMap<string, MarketQuote>): void;
-  setMarketMode(mode: { offline: boolean; replayActive: boolean }): void;
+  setMarketMode(mode: SymbolMode): void;
   destroy(): void;
 }
 
 export const SYMBOL_FAVS_STORAGE_KEY = 'janus:vela-symbol-favs';
+
+/** Only complete exchange pairs can generate bridge candidates. */
+export function pairQuery(input: string) {
+  const parts = /^(?:(BINANCE|BINANCE_PERP|OKX|OKX_PERP):)?([A-Z0-9]{1,15}?)[/_-]?(USDT|USDC|USD|BTC|ETH|EUR)([-_]SWAP)?$/
+    .exec(input.trim().toUpperCase());
+  if (!parts) return '';
+  const [, prefix, base, quote, swap] = parts;
+  if (swap && prefix && prefix !== 'OKX_PERP') return '';
+  return (prefix ? prefix + ':' : '') + base + quote + (swap ? '-SWAP' : '');
+}
+
+function matchesPair(entry: SymbolCatalogEntry, query: string) {
+  const start = query.indexOf(':') + 1;
+  if (start && !entry.marketId.startsWith(query.slice(0, start))) return false;
+  if (query.endsWith('-SWAP') && !entry.marketId.startsWith('OKX_PERP:')) return false;
+  return entry.market.symbol.replace(/[-_]SWAP$/, '').replace(/[-_]/g, '') === query.slice(start).replace(/-SWAP$/, '');
+}
+
+export function createPairSearch(
+  search: SymbolDialogDeps['searchRemote'],
+  update: (entries: SymbolCatalogEntry[] | null) => void,
+) {
+  let revision = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function cancel() {
+    revision++;
+    clearTimeout(timer);
+  }
+  function schedule(term: string, mode: SymbolMode) {
+    cancel();
+    const query = pairQuery(term);
+    if (!search || !query || mode.offline || mode.replayActive || mode.disconnected) return false;
+    const token = revision;
+    timer = setTimeout(async () => {
+      let candidates: SymbolCatalogEntry[] | null;
+      try {
+        const results = await search(query);
+        candidates = results.filter(entry =>
+          entry.marketId === formatMarketId(entry.market) && matchesPair(entry, query));
+      } catch { candidates = null; }
+      if (token === revision) update(candidates);
+    }, 240);
+    return true;
+  }
+  return { cancel, schedule };
+}
 
 export function readSymbolFavorites(): Set<string> {
   try {
@@ -124,7 +174,27 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
   let activeTab = 0;
   let favorites = deps.getFavorites ? new Set<string>() : readSymbolFavorites();
   let quotes: ReadonlyMap<string, MarketQuote> = new Map();
-  let mode = { offline: false, replayActive: false };
+  let mode: SymbolMode = { offline: true, replayActive: false };
+  let candidates: SymbolCatalogEntry[] = [];
+  let pending = false;
+  let failed = false;
+  const remote = createPairSearch(deps.searchRemote, results => {
+    pending = false;
+    failed = !results;
+    candidates = results ?? [];
+    renderList(filtered[highlightedIndex]?.marketId);
+  });
+
+  function unverified(id: string) {
+    return !catalog.some(item => item.marketId === id);
+  }
+
+  function search() {
+    candidates = [];
+    failed = false;
+    pending = remote.schedule(searchInput.value, mode);
+    renderList();
+  }
 
   const root = element('div', 'janus-symbol-dialog');
   root.setAttribute('role', 'region');
@@ -133,7 +203,8 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
   const searchRow = element('div', 'janus-sd-search-row');
   const searchInput = element('input', 'janus-sd-search');
   searchInput.type = 'search';
-  searchInput.placeholder = '搜索品种，如 BTC、ETH、SOL…';
+  const placeholder = '搜索品种，如 BTC、ETH、SOL…';
+  searchInput.placeholder = placeholder;
   searchInput.spellcheck = false;
   searchInput.autocomplete = 'off';
   searchInput.setAttribute('aria-label', '搜索品种');
@@ -143,6 +214,14 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
   clear.setAttribute('aria-label', '清空搜索');
   clear.append(icon('clear'));
   searchRow.append(icon('search'), searchInput, clear);
+  if (deps.onOpenMarketHub) {
+    const hub = button('janus-sd-hub', '行情 Hub');
+    hub.onclick = () => {
+      close();
+      requestAnimationFrame(() => { if (!destroyed && !opened) deps.onOpenMarketHub?.(); });
+    };
+    searchRow.append(hub);
+  }
 
   const filters = element('div', 'janus-sd-filters');
   const tabs = element('div', 'janus-sd-tabs');
@@ -190,7 +269,7 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
 
   const footer = element('div', 'janus-sd-footer');
   const hints = element('div', 'janus-sd-hints');
-  const shortcuts = [['导航', '↑', '↓'], ['打开图表', '↵'], ['切换市场', 'Tab'], ['关闭', 'Esc']] as const;
+  const shortcuts = [['导航', '↑', '↓'], ['打开图表', '↵'], ['切换焦点', 'Tab'], ['关闭', 'Esc']] as const;
   for (const [label, ...keys] of shortcuts) {
     if (hints.childElementCount) hints.append(' · ');
     const hint = element('span', 'janus-sd-hint');
@@ -205,9 +284,10 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
 
   function renderQuote() {
     const entry = filtered[highlightedIndex];
-    const { replayActive, offline } = mode;
+    const { replayActive, offline, disconnected } = mode;
     // Gate the lookup itself and overwrite all live text, including during the dialog's exit animation.
-    const quote = !replayActive && !offline && entry ? quotes.get(entry.marketId) : undefined;
+    const quote = !replayActive && !offline && !disconnected && entry && !unverified(entry.marketId)
+      ? quotes.get(entry.marketId) : undefined;
     price.textContent = quote ? formatValue(quote.last, entry?.pricePrecision) : '—';
     change.textContent = quote ? formatChange(quote, entry?.pricePrecision) : '';
     change.hidden = !change.textContent;
@@ -219,6 +299,8 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     status.classList.toggle('is-offline', offline && !replayActive);
     status.textContent = replayActive ? '回放中已暂停实时报价'
       : offline ? '离线演示模式（无实时报价）'
+      : disconnected ? '本机桥已断开'
+      : entry && unverified(entry.marketId) ? '候选交易对尚未核实，打开图表并载入行情后可加入自选。'
       : quote ? '24/7 交易' : entry ? '等待实时报价…' : '';
   }
 
@@ -257,11 +339,13 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     const previous = list.children[highlightedIndex];
     previous?.classList.remove('is-highlighted');
     previous?.setAttribute('aria-selected', 'false');
+    previous?.querySelector('.janus-sd-fav')?.setAttribute('tabindex', '-1');
     highlightedIndex = index;
     const row = list.children[index];
     if (row) {
       row.classList.add('is-highlighted');
       row.setAttribute('aria-selected', 'true');
+      row.querySelector('.janus-sd-fav')?.setAttribute('tabindex', '0');
       searchInput.setAttribute('aria-activedescendant', row.id);
       if (reveal && opened) row.scrollIntoView({ block: 'nearest' });
     } else {
@@ -272,6 +356,7 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
 
   function favoriteButton({ market, marketId }: SymbolCatalogEntry) {
     const fav = button('janus-sd-fav');
+    fav.tabIndex = -1;
     const star = icon('star');
     fav.append(star);
     function update() {
@@ -283,6 +368,12 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
       star.setAttribute('fill', pressed ? 'currentColor' : 'none');
     }
     update();
+    if (unverified(marketId)) {
+      fav.disabled = true;
+      fav.title = '载入行情后可加入自选';
+      fav.setAttribute('aria-label', fav.title);
+      return fav;
+    }
     fav.onclick = event => {
       event.stopPropagation();
       if (!favorites.delete(marketId)) favorites.add(marketId);
@@ -307,7 +398,7 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     row.setAttribute('aria-selected', 'false');
     const main = element('div', 'janus-sd-row-main');
     main.append(element('strong', 'janus-sd-row-symbol', market.symbol),
-      element('span', 'janus-sd-row-desc', description));
+      element('span', 'janus-sd-row-desc', unverified(marketId) ? '候选 · 尚未核实' : description));
     const exchange = element('div', 'janus-sd-row-venue');
     exchange.append(venueLabel(market.venue), marketType(market));
     row.append(image(resolveAssetIconDataUri(market.symbol), 28, 'janus-sd-icon'),
@@ -321,7 +412,9 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     row.onmousemove = () => {
       if (index !== highlightedIndex) highlight(index, false);
     };
-    row.onclick = () => select(market);
+    row.onclick = event => {
+      if (!(event.target instanceof Element && event.target.closest('button'))) select(market);
+    };
     return row;
   }
 
@@ -329,17 +422,29 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     const term = searchInput.value.trim().toUpperCase();
     const category = categories[activeTab]![0];
     clear.hidden = !searchInput.value;
-    filtered = catalog.filter(({ marketId, market, description, exchange }) => {
+    const listings = new Map(catalog.map(item => [item.marketId, item]));
+    for (const entry of candidates) if (!listings.has(entry.marketId)) listings.set(entry.marketId, entry);
+    const pair = pairQuery(term);
+    filtered = [...listings.values()].filter(entry => {
+      const { marketId, market, description, exchange } = entry;
       if (venue.value !== 'all' && market.venue !== venue.value) return false;
-      if (category === 'favorites' && !favorites.has(marketId)) return false;
+      if (category === 'favorites' && (!favorites.has(marketId) || unverified(marketId))) return false;
       if (category !== 'all' && category !== 'favorites' && category !== market.marketType) return false;
+      if (pair) return matchesPair(entry, pair);
       return !term || `${marketId} ${market.symbol} ${description} ${exchange}`.toUpperCase().includes(term);
     });
-    count.textContent = `${filtered.length} 个品种`;
+    count.textContent = pending ? '查找交易对…' : failed ? '远程搜索不可用' : `${filtered.length} 个品种`;
     list.replaceChildren(...filtered.map(createRow));
     if (!filtered.length) {
-      const empty = category === 'favorites' && !favorites.size ? '暂无自选品种' : '未找到匹配的品种';
-      list.append(element('div', 'janus-sd-empty', empty));
+      const empty = category === 'favorites' && !favorites.size ? '暂无自选品种' : pending ? '查找中…'
+        : failed ? '无法查询候选交易对' : '未找到匹配的品种';
+      const message = element('div', 'janus-sd-empty', empty);
+      if (failed) {
+        const retry = button('janus-sd-hub', '重试');
+        retry.onclick = search;
+        message.append(retry);
+      }
+      list.append(message);
     }
     const index = filtered.findIndex(entry => entry.marketId === preferredId);
     highlight(filtered.length ? Math.max(0, index) : -1);
@@ -359,6 +464,7 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
 
   function close() {
     if (!opened) return;
+    remote.cancel();
     opened = false;
     dialog?.hide();
   }
@@ -369,10 +475,10 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     deps.onSelect(market);
   }
 
-  searchInput.oninput = () => renderList();
+  searchInput.oninput = search;
   clear.onclick = () => {
     searchInput.value = '';
-    renderList();
+    search();
     searchInput.focus();
   };
   venue.onchange = () => renderList();
@@ -381,9 +487,11 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     if (event.key === 'Escape') {
       event.preventDefault();
       close();
-    } else if (event.key === 'Tab') {
+    } else if (event.target instanceof HTMLElement && tabs.contains(event.target) &&
+        (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
-      switchTab(activeTab + (event.shiftKey ? -1 : 1));
+      switchTab(activeTab + (event.key === 'ArrowLeft' ? -1 : 1));
+      tabButtons[activeTab]?.focus();
     } else if (event.target !== venue) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
@@ -411,6 +519,7 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
         initialFocusEl: () => searchInput,
         onOpenChange: open => {
           opened = open;
+          if (!open) remote.cancel();
           searchInput.setAttribute('aria-expanded', String(open));
         },
       });
@@ -419,6 +528,9 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     if (deps.getFavorites) favorites = new Set(deps.getFavorites());
     searchInput.value = (seed ?? '').toUpperCase();
     venue.value = 'all';
+    candidates = [];
+    failed = false;
+    pending = remote.schedule(searchInput.value, mode);
     switchTab(0);
     if (!opened) {
       opened = true;
@@ -437,6 +549,7 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
     open, close, isOpen: () => opened,
     setCatalog(entries) {
       catalog = entries;
+      if (deps.getFavorites) favorites = new Set(deps.getFavorites());
       if (opened) renderList(filtered[highlightedIndex]?.marketId);
     },
     setCurrentMarket(market) {
@@ -450,12 +563,18 @@ export function createSymbolDialog(deps: SymbolDialogDeps): SymbolDialogHandle {
       if (opened) renderQuote();
     },
     setMarketMode(next) {
+      const changed = mode.offline !== next.offline || mode.replayActive !== next.replayActive ||
+        !!mode.disconnected !== !!next.disconnected;
       mode = next;
-      if (opened || mode.offline || mode.replayActive) renderQuote();
+      searchInput.placeholder = deps.searchRemote && !mode.offline && !mode.replayActive && !mode.disconnected
+        ? '搜索品种或完整交易对，如 BTC、NEARUSDT' : placeholder;
+      if (changed && opened) search();
+      else if (opened || mode.offline || mode.replayActive || mode.disconnected) renderQuote();
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      remote.cancel();
       opened = false;
       dialog?.destroy();
       dialog = undefined;
@@ -495,6 +614,11 @@ const styles = `
     flex: 1; height: 30px; font-size: 16px; outline: none; color: var(--vela-fg-bright, var(--janus-ink));
   }
   .janus-sd-search::placeholder { color: var(--janus-sd-muted); }
+  .janus-symbol-dialog .janus-sd-hub {
+    height: 30px; padding: 0 10px; white-space: nowrap; font-size: 12px;
+    color: var(--janus-sd-accent); background: color-mix(in srgb, currentColor 9%, transparent);
+  }
+  .janus-symbol-dialog .janus-sd-fav:disabled { opacity: .4; cursor: not-allowed; }
   .janus-sd-search::-webkit-search-cancel-button { display: none; }
   .janus-sd-filters, .janus-sd-footer { justify-content: space-between; }
   .janus-sd-tabs .janus-sd-tab, .janus-sd-filters .janus-sd-venue { height: 30px; padding-inline: 10px; }

@@ -14,6 +14,7 @@ export interface SidePanelsDeps {
   onToggleDefaultPrivate: (value: boolean) => void;
   onExportDrawings: () => void;
   onImportDrawings: (file: File) => void;
+  onOpenMarketHub: () => void;
   onOpenSymbolSearch?: () => void;
 }
 
@@ -28,7 +29,7 @@ export interface SidePanelsHandle {
   setCatalog: (entries: readonly SymbolCatalogEntry[]) => void;
   setActiveMarket: (market: MarketRef) => void;
   setQuotes: (quotes: ReadonlyMap<string, MarketQuote>) => void;
-  setMarketMode: (mode: { offline: boolean; replayActive: boolean }) => void;
+  setMarketMode: (mode: { offline: boolean; replayActive: boolean; disconnected?: boolean }) => void;
   renderWatchlist: () => void;
   renderAnalysis: (analysis: GetMarketAnalysisResponse | null, message?: string) => void;
   renderDrawings: (adapter: VelaAdapter) => void;
@@ -47,6 +48,11 @@ export function registerJanusSidebarIcons(): void {
     'M8 1.5 14 4v3c0 3-2 5.5-6 7.5C4 12.5 2 10 2 7V4Z M6 10l.5-2L10 4.5 11.5 6 8 9.5Z',
   ));
   registerIcon('janus-ai', icon('M6.5 3Q7 8 12 8.5 7 9 6.5 14 6 9 1 8.5 6 8 6.5 3ZM12.5 1v4m-2-2h4'));
+  registerIcon('janus-alerts', icon('M2 12h12l-1.5-2V7A4.5 4.5 0 0 0 3.5 7v3zM6.5 14a2 2 0 0 0 3 0M8 1v1'));
+  registerIcon('janus-flow', icon('M1.5 5h12L10 1.5M14.5 11h-12L6 14.5M3 2v1m10 10v1'));
+  registerIcon('janus-tpo', icon('M2 2h4M2 5h8M2 8h12M2 11h7M2 14h3M6 5v6M10 8v.1'));
+  registerIcon('janus-depth', icon('M2 2h4v2H2zM2 7h8v2H2zM2 12h12v2H2zM12 2h2v2h-2z'));
+  registerIcon('janus-spaces', icon('M1.5 2h13v12h-13zM6 2v12M6 8h8.5'));
   iconsRegistered = true;
 }
 
@@ -103,11 +109,16 @@ function createWatchlist(deps: SidePanelsDeps) {
   search.oninput = renderWatchlist;
   head.append(search);
   if (deps.onOpenSymbolSearch) {
-    const open = button('搜索弹窗', 'janus-wl-open');
+    const open = button('＋', 'janus-wl-open');
+    open.setAttribute('aria-label', '搜索品种');
+    open.title = '搜索品种';
     open.onclick = () => deps.onOpenSymbolSearch?.();
     head.append(open);
   }
 
+  const hub = button('行情 Hub', 'janus-wl-open');
+  hub.onclick = deps.onOpenMarketHub;
+  head.append(hub);
   let filter: typeof filters[number][0] = 'all';
   const pills = el('div', 'janus-wl-filters');
   for (const [key, label] of filters) {
@@ -123,7 +134,22 @@ function createWatchlist(deps: SidePanelsDeps) {
   banner.role = 'status';
   banner.hidden = true;
   const cols = el('div', 'janus-wl-cols');
-  cols.append(el('span', '', '品种'), el('span', '', '最新价'), el('span', '', '24h 涨跌'));
+  const sortFields = ['symbol', 'last', 'changePercent'] as const;
+  let sortKey: typeof sortFields[number] | undefined;
+  let descending = true;
+  for (const [index, label] of ['品种', '最新价', '24h 涨跌'].entries()) {
+    const field = sortFields[index]!;
+    const sort = button(label, 'janus-wl-sort');
+    sort.onclick = () => {
+      if (sortKey !== field) { sortKey = field; descending = field !== 'symbol'; }
+      else if (descending === (field !== 'symbol')) descending = !descending;
+      else sortKey = undefined;
+      for (const control of cols.children) control.removeAttribute('data-direction');
+      if (sortKey) sort.dataset.direction = descending ? '↓' : '↑';
+      renderWatchlist();
+    };
+    cols.append(sort);
+  }
   const list = el('div', 'janus-wl-list');
   const empty = el('p', 'muted-note', '暂无匹配品种');
   root.append(head, pills, banner, cols, list, empty);
@@ -196,11 +222,22 @@ function createWatchlist(deps: SidePanelsDeps) {
         if (!favorites.has(marketId)) return false;
       } else if (filter !== 'all' && filter !== market.venue && filter !== market.marketType) return false;
       return !query || `${marketId} ${description} ${exchange}`.toLowerCase().includes(query);
-    }).sort((a, b) => Number(favorites.has(b.marketId)) - Number(favorites.has(a.marketId)));
+    }).sort((a, b) => {
+      if (!sortKey) return Number(favorites.has(b.marketId)) - Number(favorites.has(a.marketId));
+      const factor = descending ? -1 : 1;
+      if (sortKey === 'symbol') return factor * a.market.symbol.localeCompare(b.market.symbol);
+      const left = quotes?.get(a.marketId)?.[sortKey];
+      const right = quotes?.get(b.marketId)?.[sortKey];
+      if (left == null || right == null) return Number(left == null) - Number(right == null);
+      return (left - right) * factor;
+    });
 
     if (rows.length !== entries.length || entries.some((entry, i) => rows[i]?.entry !== entry)) {
-      rows = entries.map(makeRow);
+      const existing = new Map(rows.map(item => [item.entry, item]));
+      const focus = document.activeElement;
+      rows = entries.map(entry => existing.get(entry) ?? makeRow(entry));
       list.replaceChildren(...rows.map(item => item.row));
+      if (focus instanceof HTMLElement && list.contains(focus)) focus.focus({ preventScroll: true });
     }
     empty.hidden = rows.length > 0;
     for (const { entry, star } of rows) {
@@ -229,13 +266,14 @@ function createWatchlist(deps: SidePanelsDeps) {
     setQuotes(next: ReadonlyMap<string, MarketQuote>) {
       if (paused) return;
       quotes = next;
-      updateQuotes();
+      if (sortKey && sortKey !== 'symbol') renderWatchlist();
+      else updateQuotes();
     },
-    setMarketMode({ offline, replayActive }: { offline: boolean; replayActive: boolean }) {
-      paused = offline || replayActive;
+    setMarketMode({ offline, replayActive, disconnected = false }: { offline: boolean; replayActive: boolean; disconnected?: boolean }) {
+      paused = offline || replayActive || disconnected;
       banner.hidden = !paused;
       banner.textContent = replayActive ? '回放中已暂停实时报价（防前视）'
-        : offline ? '离线演示模式（连接本机桥查看实时报价）' : '';
+        : disconnected ? '本机桥已断开，实时报价已暂停' : offline ? '离线演示模式（连接本机桥查看实时报价）' : '';
       // Drop the live map so neither a filter change nor a resume can resurrect old quotes.
       if (paused) {
         quotes = undefined;

@@ -440,6 +440,29 @@ describe('HTTP bridge', () => {
 });
 
 describe('market analysis and symbol catalog', () => {
+  it.each(['get_order_book', 'get_recent_trades'])('serves %s through the paired WS bridge and rejects replay queries', async method => {
+    const getOrderBook = vi.fn<NonNullable<MarketCoreService['getOrderBook']>>(async () => ({
+      market, bids: [['10', '1']], asks: [['11', '2']], receivedAtMs: 100, eventMs: null,
+    }));
+    const getRecentTrades = vi.fn(async () => ({ market, receivedAtMs: 100, trades: [] }));
+    const core = { ...marketCore, getOrderBook, getRecentTrades };
+    const bridge = await startBridge({ marketCore: core });
+    const ws = await connectWs(bridge.wsUrl, { 'X-Janus-Token': bridge.token });
+    for (const params of [query, { market, asOfMs: 0 }, { market, url: 'https://example.com' },
+      { market: { ...market, symbol: 'BTC&limit=100' } }]) {
+      expect(await rpc(ws, { id: 1, method, params })).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
+    }
+    expect(getOrderBook).not.toHaveBeenCalled();
+    expect(getRecentTrades).not.toHaveBeenCalled();
+    const depth = method === 'get_order_book';
+    expect(await rpc(ws, { id: 2, method, params: { market } })).toMatchObject({
+      id: 2, ok: true, result: depth ? { market, bids: [['10', '1']], asks: [['11', '2']] } : { market, trades: [] },
+    });
+    expect(depth ? getOrderBook : getRecentTrades).toHaveBeenCalledWith({ market });
+    const client = await connectMcp(core);
+    expect((await client.listTools()).tools.some(tool => tool.name === method)).toBe(false);
+  });
+
   it('rejects a malformed snapshotVersion on all transports without querying live bars', async () => {
     const getMarketAnalysis = vi.fn(async () => analysis);
     const core = { ...marketCore, getMarketAnalysis };

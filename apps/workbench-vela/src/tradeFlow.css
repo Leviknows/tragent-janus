@@ -1,0 +1,44 @@
+.janus-flow .tf-range,
+.janus-flow .tf-summary span,
+.janus-flow .tf-head { font-size: 11px; color: var(--janus-secondary); }
+.janus-flow .book-note { white-space: pre-line; text-wrap: pretty; }
+.janus-flow :is(.tf-summary, .tf-row) {
+  display: grid;
+  align-items: center;
+  text-align: right;
+  grid-template-columns: 1fr 1.2fr .5fr 1.1fr;
+  gap: 3px;
+  padding: 3px;
+}
+.janus-flow :is(.tf-summary, .tf-row) > :first-child { text-align: left; }
+.janus-flow :is(.tf-summary strong, .tf-row > *) {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.janus-flow .tf-summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-block: 8px;
+  padding-block: 6px;
+  border-block: 1px solid var(--janus-line);
+}
+.janus-flow .tf-summary > div { min-width: 0; }
+.janus-flow .tf-poc-price { color: var(--janus-action); }
+.janus-flow .tf-buy { color: var(--janus-up); }
+.janus-flow .tf-sell { color: var(--janus-down); }
+.janus-flow .tf-foot, .janus-flow .tf-head:has(+ .book-levels .tf-foot) {
+  grid-template-columns: 1fr 1.2fr 1fr 1fr;
+}
+.janus-flow .tf-foot .tf-buy {
+  background: linear-gradient(to right, color-mix(in srgb, currentColor 15%, transparent) var(--buy), transparent var(--buy));
+}
+.janus-flow .tf-foot .tf-sell {
+  background: linear-gradient(to left, color-mix(in srgb, currentColor 15%, transparent) var(--sell), transparent var(--sell));
+}
+.janus-flow .tf-poc { background: var(--janus-selected); box-shadow: inset 2px 0 var(--janus-action); }
+.janus-flow .tf-row:not(.tf-head):hover { background-color: var(--janus-hover); }
+@container order-book (width < 305px) {
+  .janus-flow .book-tools [data-slot="toggle-group-item"] { padding-inline: 5px; }
+  .janus-flow .tf-summary strong, .janus-flow .tf-row { font-size: 11px; }
+}

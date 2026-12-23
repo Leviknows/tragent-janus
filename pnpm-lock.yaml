@@ -68,12 +68,18 @@ importers:
 
   apps/workbench-vela:
     dependencies:
+      '@luxalgo/vela-ui':
+        specifier: 0.4.7
+        version: 0.4.7
       '@tragent-janus/adapter-vela':
         specifier: workspace:*
         version: link:../../packages/adapter-vela
       '@tragent-janus/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       playwright-core:
         specifier: ^1.66.1

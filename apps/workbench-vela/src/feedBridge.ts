@@ -1,7 +1,6 @@
 import type { AdapterFeedBridge } from '@tragent-janus/adapter-vela';
 import { BarSnapshotSchema, parseMarketId, type MarketRef } from '@tragent-janus/protocol';
 import type { BridgeClient } from './bridgeClient';
-import { localFixture } from './localFixture';
 import { searchSymbolsBridge } from './market';
 
 export function createFeedBridge(bridge: BridgeClient, cutoff: () => number | null): AdapterFeedBridge {
@@ -9,11 +8,8 @@ export function createFeedBridge(bridge: BridgeClient, cutoff: () => number | nu
     async getBars({ market, timeframe, countBack, before }) {
       const limit = Math.min(1500, Math.max(1, countBack));
       const asOfMs = cutoff();
-      if (before !== undefined && before <= 0) return [];
-      if (!bridge.isConnected()) {
-        const { bars } = await localFixture(market, timeframe, 1500, asOfMs);
-        return bars.filter(bar => before === undefined || bar.openMs < before).slice(-limit);
-      }
+      // The workbench supplies demo snapshots explicitly. Never backfill a retained live chart with them.
+      if (!bridge.isConnected() || (before !== undefined && before <= 0)) return [];
       const result = await bridge.rpc('get_bars', {
         market, timeframe, limit,
         ...(before !== undefined && { toMs: before - 1 }),

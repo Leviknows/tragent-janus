@@ -19,7 +19,7 @@ export function bridgeEndpoint(bridgeUrl: string, token: string): string {
 
 type Handler = (command: BridgeServerCommand) => unknown | Promise<unknown>;
 type Method = 'workbench_register' | 'get_bars' | 'get_indicators' | 'inspect_as_of'
-  | 'get_market_analysis' | 'search_symbols' | 'subscribe_bars' | 'unsubscribe_bars'
+  | 'get_recent_trades' | 'get_order_book' | 'get_market_analysis' | 'search_symbols' | 'subscribe_bars' | 'unsubscribe_bars'
   | 'subscribe_quotes' | 'unsubscribe_quotes';
 type Pending = {
   resolve: (result: unknown) => void;

@@ -432,3 +432,46 @@ body { margin: 0; overflow: hidden; background: var(--janus-graphite); }
 .janus-drawings-panel .badge-agent { color: var(--janus-action); }
 .janus-drawings-panel .badge-mcp { color: var(--janus-live); }
 .janus-drawings-panel .badge-private { color: var(--janus-warn); }
+
+.janus-wl-cols .janus-wl-sort { text-align: end; padding-block: 2px; white-space: nowrap; }
+.janus-wl-cols [data-direction] { color: var(--janus-action); }
+.janus-wl-cols [data-direction]::after { content: attr(data-direction); }
+.janus-wl-row .janus-wl-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.janus-wl-head .janus-wl-open:last-child { background: var(--janus-selected); }
+#chart-host [data-action-id="janus.hub"] {
+  color: var(--vela-accent-bright, var(--janus-accent));
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  gap: 5px;
+  white-space: nowrap;
+}
+#chart-host [data-action-id="janus.hub"]:hover { background: color-mix(in srgb, currentColor 18%, transparent); }
+#chart-host [data-action-id="janus.snapshot"] { font-size: 11px; color: var(--vela-fg-muted); }
+#chart-host [data-action-id="janus.bridge"]::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--janus-warn); margin-inline-end: 5px;
+}
+#chart-host[data-stream="connected"] [data-action-id="janus.bridge"]::before { background: var(--janus-live); }
+@media (max-width: 1100px) {
+  #chart-host [data-action-id="janus.snapshot"] { display: none; }
+}
+
+.janus-playback {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
+  color: var(--vela-fg); background: var(--vela-surface-elev); padding: 5px 4px;
+  border-block-start: 1px solid var(--vela-border); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.janus-playback time { color: var(--janus-warn); margin-right: 8px; }
+.janus-playback :is(button, select) {
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; height: 29px;
+  background: var(--vela-surface); color: inherit; border: 1px solid var(--vela-border);
+  border-radius: var(--vela-radius-sm, 5px); font: inherit; padding: 0 6px;
+}
+.janus-playback button:nth-child(3), .janus-playback :is(button, select):hover {
+  color: var(--vela-accent-bright); background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.janus-playback button:disabled { cursor: default; opacity: .6; }
+.janus-playback svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
+.vela-widget-topbar [data-action-id="janus.tools"] { display: none; }
+@media (max-width: 440px) {
+  .janus-playback { gap: 4px; font-size: 11px; }
+  .janus-playback time { margin-right: 2px; }
+}

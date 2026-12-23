@@ -6,6 +6,7 @@ import {
   GetMarketAnalysisRequestSchema,
   InspectAsOfRequestSchema,
   JanusServiceError,
+  LiveMarketRequestSchema,
   SearchSymbolsRequestSchema,
   SnapshotVersionSchema,
   type MarketCoreService,
@@ -19,6 +20,15 @@ export async function readMarket(core: MarketCoreService, method: string, params
   switch (method) {
     case 'get_bars':
       return core.getBars(GetBarsRequestSchema.parse(params));
+    case 'get_order_book':
+    case 'get_recent_trades': {
+      const req = LiveMarketRequestSchema.parse(params);
+      const key = method === 'get_order_book' ? 'getOrderBook' : 'getRecentTrades';
+      if (!core[key]) {
+        throw new JanusServiceError('NOT_IMPLEMENTED_YET', 'Live market data is unavailable', 501);
+      }
+      return core[key](req);
+    }
     case 'get_snapshot': {
       const { snapshotVersion } = SnapshotRequestSchema.parse(params);
       const snapshot = await core.getSnapshot(snapshotVersion);

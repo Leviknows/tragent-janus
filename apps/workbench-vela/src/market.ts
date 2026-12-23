@@ -104,11 +104,14 @@ export async function fetchIndicators(
   return result.series;
 }
 
-export async function fetchMarket(bridge: BridgeClient, req: MarketRequest): Promise<{
+export async function fetchMarket(bridge: BridgeClient, req: MarketRequest, allowDemo: boolean): Promise<{
   snapshot: BarSnapshot; indicators: IndicatorSeries[]; offline: boolean;
 }> {
   const { market, timeframe, limit, indicators = [] } = SetMarketRequestSchema.parse(req);
   if (!bridge.isConnected()) {
+    if (!allowDemo) {
+      throw new JanusServiceError('WORKBENCH_DISCONNECTED', '请先重新连接本机桥，当前快照已保留', 503);
+    }
     return { snapshot: await localFixture(market, timeframe, limit, req.asOfMs), indicators: [], offline: true };
   }
   if (req.asOfMs != null) {

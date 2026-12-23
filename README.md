@@ -42,7 +42,20 @@ For the sibling **Vela Edition** (`@luxalgo/vela`, Apache-2.0, WebGL2 engine, na
 pnpm dev:vela
 ```
 
-`pnpm dev:vela` runs on `http://127.0.0.1:5181` against the same `market-core` and loopback bridge.
+Open the printed `PREVIEW_URL` to pair the Vela workbench with the local bridge. Keep the token private. Opening the bare `WORKBENCH_URL` instead starts a deterministic offline demo. The default Vela port is 5181.
+
+| Vela control | What you can do |
+|---|---|
+| 行情 Hub | Filter and sort markets or favorites, inspect 24-hour breadth and an equal-weight heatmap, and compare up to four instruments over 7, 30 or 90 closed UTC days. Use the arrow keys in search and Enter to switch the primary chart. |
+| 品种搜索 | Enter a complete pair such as `NEARUSDT`. Bridge search returns candidates. A successful candle read adds a new pair to the recent list. |
+| 价格提醒 | Monitor upward, downward or two-way crossings while the paired page is open. Alerts are local, one-shot and sample-based. A gap over 15 seconds resets the crossing baseline. |
+| 盘口深度 | Inspect 5, 10 or 20 levels per side, the spread, cumulative sizes and a ladder. Click a level to copy its price. |
+| 逐笔成交与足迹 | View the latest 25, 50 or 100 public trades and their volume by price, aggressor delta and point of control. This rolling sample can omit trades between polls. |
+| TPO 价格分布 | Explore 12, 24 or 48 closed bars in 12, 20 or 32 price bins. Each bar contributes one visit to each bin in its high-low range. Select a letter to inspect that period. |
+| 工作区 | Save the primary market, timeframe, indicator inputs, grid layout, sync settings and theme locally. Drawings stay in their own market/timeframe store. |
+| 回放 | Rewind or select a UTC cutoff, step by one bar or play at 0.5× to 4×. Every step waits for a bounded snapshot. |
+
+The mobile bar includes the Hub. The **更多** menu contains the panels and replay settings. Only connected sessions use exchange quotes, depth, public trades and price alerts. Replay pauses those feeds and hides live comparisons. The Hub labels synthetic demo prices explicitly. See [Vela data boundaries](./ARCHITECTURE.md#vela-market-tools) for details.
 
 ### 2. Connect an AI Agent over stdio MCP
 
@@ -132,7 +145,7 @@ args = [
 ```bash
 pnpm build          # Compile all packages and Vite apps
 pnpm typecheck      # Strict TypeScript checks across the monorepo
-pnpm test                # 307 unit & integration tests (Vitest)
+pnpm test                # Unit & integration tests (Vitest)
 pnpm workbench:e2e       # 16-assertion TradeCanvas real Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
 pnpm workbench:vela:e2e  # 21-assertion Vela real Chrome 2x DPR E2E (MCP <-> Bridge <-> Workbench)
 pnpm mcp:bridge          # Start standalone MCP stdio + loopback bridge on port 47123

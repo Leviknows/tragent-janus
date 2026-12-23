@@ -55,9 +55,13 @@ class TestChart extends TypedEventBus<VelaEventMap> {
     setExternalDrag: vi.fn<(docs: readonly SerializedDrawing[] | null) => void>(),
   };
   private handles = new Map<string, { id: string; remove: () => void }>();
-  addNativeIndicator = vi.fn((type: string) => {
+  addNativeIndicator = vi.fn((type: string, options?: { inputs?: Record<string, unknown> }) => {
     const id = type + '-' + this.handles.size;
-    const handle = { id, remove: () => { this.handles.delete(id); } };
+    const handle = {
+      id, nativeType: type, visible: true, inputValues: () => options?.inputs ?? {},
+      setVisible(value: boolean) { this.visible = value; },
+      remove: () => { this.handles.delete(id); },
+    };
     this.handles.set(id, handle);
     return handle;
   });
@@ -247,6 +251,33 @@ describe('VelaAdapter mount', () => {
 });
 
 describe('VelaAdapter replay', () => {
+  it.each([false, true])('keeps a local rewind on a failed market switch (native change: %s)', async native => {
+    const feedBridge = { getBars: vi.fn(async () => []), subscribeBars: vi.fn(() => vi.fn()) };
+    const { adapter, chart, events } = await setup({ feedBridge });
+    adapter.setMarks(marks);
+    adapter.setCanonicalIndicators([series]);
+    adapter.replayTo(150);
+    await adapter.whenReady();
+    const replay = adapter.getReplayState();
+    expect(snapshot.meta.asOfMs).toBeNull();
+    expect(replay).toMatchObject({ active: true, asOfMs: 150 });
+    events.onReplayChange.mockClear();
+
+    // A native selection may already have moved the chart before the host read failed.
+    if (native) await chart.setMarket({ symbol: 'BINANCE:BTCUSDT', timeframe: '4h' });
+    adapter.restorePrimaryMarket();
+    await adapter.whenReady();
+    expect(adapter.getReplayState()).toEqual(replay);
+    expect(adapter.getCurrentSnapshot()).toBe(snapshot);
+    expect(adapter.getDisplayedBars()).toEqual(snapshot.bars.slice(0, 1));
+    expect(chart.lastSwitch).toEqual({ symbol, timeframe: '1h', data: [bars[0]] });
+    expect(adapter.getDisplayedMarks()).toEqual(marks.slice(0, 1));
+    expect(adapter.getViewportSnapshot().indicators[0]?.points).toEqual(series.points.slice(0, 1));
+    expect(adapter.applyLiveBar(tick)).toBe(false);
+    expect(events.onReplayChange).not.toHaveBeenCalled();
+    expect(feedBridge.getBars).not.toHaveBeenCalled();
+  });
+
   it('projects only closed bars, eligible sketches, marks and study rows without modifying the originals', async () => {
     const { adapter, chart, events } = await setup();
     expect(chart.lastSwitch).toEqual({ symbol, timeframe: '1h', data: bars });
@@ -741,6 +772,26 @@ describe('VelaAdapter host integration', () => {
     expect(second.off).toHaveBeenCalledTimes(2);
     expect(onHide).toHaveBeenCalledTimes(2);
     expect(sidePanels()).toEqual(before);
+  });
+
+  it('retains hidden native indicators and their inputs across renderer switches', async () => {
+    const { adapter, chart } = await setup({ renderer: 'webgl' });
+    chart.addNativeIndicator('rsi', { inputs: { length: 21 } }).setVisible(false);
+    await adapter.setRendererMode('canvas');
+    const restored = adapter.getChart().indicators().find(h => h.nativeType === 'rsi');
+    expect(restored?.visible).toBe(false);
+    expect(restored?.inputValues()).toEqual({ length: 21 });
+  });
+
+  it('reports playback only for an active bounded replay', async () => {
+    const { adapter } = await setup();
+    adapter.setPlaybackStatus(true, 2);
+    expect(adapter.getReplayState().playing).toBe(false);
+    adapter.replayTo(150);
+    adapter.setPlaybackStatus(true, 2);
+    expect(adapter.getViewportSnapshot().replay).toMatchObject({ playing: true, speed: 2, asOfMs: 150 });
+    adapter.exitReplay();
+    expect(adapter.getReplayState().playing).toBe(false);
   });
 
   it('reopens a native plugin panel without taking ownership of its registration', async () => {

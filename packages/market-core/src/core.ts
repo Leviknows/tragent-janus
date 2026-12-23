@@ -5,6 +5,7 @@ import {
   GetMarketAnalysisRequestSchema,
   InspectAsOfRequestSchema,
   JanusServiceError,
+  LiveMarketRequestSchema,
   SearchSymbolsRequestSchema,
   SnapshotVersionSchema,
   SubscribeBarsRequestSchema,
@@ -74,6 +75,20 @@ export function createMarketCore(options: MarketCoreOptions = {}): Required<Mark
 
   return {
     getBars,
+    async getOrderBook(input) {
+      ensureOpen();
+      const { market } = validate(LiveMarketRequestSchema, input);
+      const book = await exchange.fetchOrderBook(market);
+      ensureOpen();
+      return book;
+    },
+    async getRecentTrades(input) {
+      ensureOpen();
+      const { market } = validate(LiveMarketRequestSchema, input);
+      const trades = await exchange.fetchRecentTrades(market);
+      ensureOpen();
+      return trades;
+    },
     async getSnapshot(version: string) {
       return cache.get(validate(SnapshotVersionSchema, version));
     },

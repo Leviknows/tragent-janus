@@ -1,6 +1,11 @@
 import { TIMEFRAME_MS, canonicalizeSnapshotInput, type Bar, type BarSnapshot, type MarketRef,
   type Timeframe } from '@tragent-janus/protocol';
 
+const demoScale: Record<string, number> = {
+  BTC: 84600, ETH: 3100, SOL: 148, XRP: 2.1, ADA: 0.46, DOGE: 0.14, LINK: 15.5, AVAX: 23.1,
+  DOT: 3.24, BNB: 815, SUI: 1.62, OKB: 112,
+};
+
 /** No feed, clock or client studies. The same request always produces the same version. */
 export async function localFixture(
   market: MarketRef, timeframe: Timeframe, limit = 320, asOfMs: number | null = null,
@@ -12,8 +17,8 @@ export async function localFixture(
     seed = Math.imul(seed ^ char.charCodeAt(0), 16777619);
   }
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
-  const base = market.symbol.startsWith('BTC') ? 84600 : market.symbol.startsWith('ETH') ? 3100 : 148;
-  const round = (n: number) => Number(n.toFixed(2));
+  const base = demoScale[market.symbol.split(/-?USDT/)[0]!] ?? 148;
+  const round = (n: number) => Number(n.toFixed(base < 10 ? 5 : 2));
   let price = base;
   const bars: Bar[] = [];
   for (let i = 0; i < 1500; i++) {

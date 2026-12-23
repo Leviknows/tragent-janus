@@ -180,6 +180,13 @@ function inlineMarket(chart: Vela, symbol: string, timeframe: string, data: OHLC
   return { symbol, timeframe, data, bars, visibleRange: 'ALL' };
 }
 
+/** Keep client studies separate from canonical series, price lines and scripts. */
+export function nativeStudySettings(chart: Vela) {
+  return chart.indicators().flatMap(handle =>
+    handle.nativeType && !handle.nativeType.startsWith('janus.')
+      ? [{ type: handle.nativeType, inputs: handle.inputValues(), visible: handle.visible }] : []);
+}
+
 export class VelaAdapter implements ChartAdapter {
   private readonly instanceId = crypto.randomUUID();
   private ws?: VelaWorkspace;
@@ -609,6 +616,17 @@ export class VelaAdapter implements ChartAdapter {
     });
   }
 
+  restorePrimaryMarket(): void {
+    if (!this.snapshot) return;
+    const chart = this.getChart();
+    const { symbol, timeframe } = chart.market;
+    const market = symbol && marketOf(chart, symbol);
+    if (market && timeframe && this.matches(market, normalizeVelaTimeframe(timeframe))) return;
+    // A local rewind has its own cutoff even when the retained live snapshot has none.
+    // Undo an optimistic native switch without resetting that clock or unrelated cells.
+    this.project(false);
+  }
+
   refreshFeeds(): void {
     if (this.snapshot) return this.project(true);
     const { symbol, timeframe } = this.getChart().market;
@@ -671,6 +689,14 @@ export class VelaAdapter implements ChartAdapter {
     this.replay = { ...this.replay, active: false, asOfMs: null, playing: false };
     this.project(true);
     this.events.onReplayChange?.(this.getReplayState());
+  }
+
+  // The host timer advances via validated snapshots. Reflect its transport state
+  // in viewport reads without emitting another seek or resubscribing the feed.
+  setPlaybackStatus(playing: boolean, speed: number): void {
+    if (this.replay.active && Number.isFinite(speed) && speed > 0 && speed <= 100) {
+      this.replay = { ...this.replay, playing, speed };
+    }
   }
 
   getReplayState(): ReplayState { return { ...this.replay }; }
@@ -950,12 +976,14 @@ export class VelaAdapter implements ChartAdapter {
     const primaryId = this.primary?.id;
     this.projectLinkedDrawings(false);
     const seeds: Record<string, CellSeed> = {};
+    const native = new Map<string, ReturnType<typeof nativeStudySettings>>();
     const local = new Map<string, ReturnType<Vela['drawings']['toJSON']>>();
     for (const cell of ws.cells()) {
       const { symbol, timeframe, bars } = cell.chart.market;
       const seed: CellSeed = { symbol, timeframe, bars, priceStyle: cell.priceStyle };
       if (cell !== this.primary) local.set(cell.id, cell.chart.drawings.toJSON());
       else if (this.snapshot && this.useInlineData) seed.data = toVelaBars(this.displayed);
+      native.set(cell.id, nativeStudySettings(cell.chart));
       seeds[cell.id] = seed;
     }
     this.releaseWorkspace();
@@ -971,6 +999,14 @@ export class VelaAdapter implements ChartAdapter {
       this.drawings.project();
       this.projectMarks();
       this.canonical.setPriceLines(this.getChart(), this.lines);
+    }
+    for (const [id, settings] of native) {
+      const chart = next.cell(id)?.chart;
+      if (!chart) continue;
+      for (const { type, inputs, visible } of settings) {
+        const handle = chart.addNativeIndicator(type, { inputs });
+        if (!visible) handle.setVisible(false);
+      }
     }
     next.setActiveCell(active);
     if (open) this.openExternalPanel(open);
