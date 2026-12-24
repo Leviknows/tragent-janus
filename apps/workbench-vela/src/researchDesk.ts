@@ -1,7 +1,7 @@
 import { createToggleGroup } from '@luxalgo/vela-ui/toggle-group';
 import type { VelaAdapter } from '@tragent-janus/adapter-vela';
 import {
-  formatMarketId, type BarSnapshot, type ChartQuestion, type ChartReply, type DrawingIR,
+  formatMarketId, type BarSnapshot, type ChartQuestion, type ChartReply, type DrawingIR, type LiveBarEvent,
 } from '@tragent-janus/protocol';
 import { createHubFeed, type MarketMode } from './hubFeed';
 import type { BridgeClient } from './bridgeClient';
@@ -133,7 +133,7 @@ export function createResearchDesk(deps: Dependencies) {
   output.className = 'jd-output';
   const message = node('small');
   message.setAttribute('role', 'status');
-  let epoch = 0, selection = '';
+  let scanTask: AbortController | undefined, selection = '';
   function ids(ctx: Context) {
     const favorite = [...deps.favorites()].sort();
     return favorite.length ? favorite : [ctx.market];
@@ -147,7 +147,8 @@ export function createResearchDesk(deps: Dependencies) {
     prepare(ctx, message.textContent + '\n' + [...output.children].map(e => e.textContent).join('\n'));
   });
   function clearScan(info = '') {
-    epoch++;
+    scanTask?.abort();
+    scanTask = undefined;
     feed.reset();
     selection = '';
     output.replaceChildren();
@@ -161,26 +162,29 @@ export function createResearchDesk(deps: Dependencies) {
     const list = ids(ctx);
     const at = Date.now();
     clearScan('读取已收盘行情…');
-    const token = epoch;
+    scanTask = new AbortController();
+    const { signal } = scanTask;
     selection = JSON.stringify(list);
     stop.hidden = false;
     run.disabled = daily.disabled = true;
-    const valid = () => epoch === token && context()?.key === ctx.key && activeSelection(ctx);
-    const completed = await scanMarkets(feed, list, { at, demo: ctx.demo, report }, valid, count => {
+    const valid = () => !signal.aborted && context()?.key === ctx.key && activeSelection(ctx);
+    const completed = await scanMarkets(feed, list, { at, demo: ctx.demo, report, signal }, valid, count => {
       message.textContent = '读取中 · ' + count + ' / ' + list.length;
     });
     if (!completed || !valid()) {
-      if (epoch === token) clearScan('市场或自选已变化');
+      if (!signal.aborted) clearScan('市场或自选已变化');
       return;
     }
-    const { results, missing } = completed;
+    const { results, missing, limited, failed } = completed;
     const rows = report ? results : results.filter(r => matchesScan(r, filter));
     const score = (r: ResearchRow) => report ? r.readings[0]!.change : r.readings[0]!.ratio ?? -1;
     rows.sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id));
-    message.textContent = (report ? dailySummary(rows) : '15m / 1h / 4h · 命中 ' + rows.length + ' / ' + list.length +
-      ' · 截至 ' + date(results[0]?.readings[0]?.at ?? at)) + (missing.length ? ' · 缺失 ' + missing.length : '');
+    message.textContent = (report ? dailySummary(rows) : '15m / 1h / 4h · 命中 ' + rows.length +
+      ' · 截至 ' + date(results[0]?.readings[0]?.at ?? at)) + ' · 完整数据 ' + results.length + ' / ' + list.length;
     output.replaceChildren(...rows.map(r => node('p', formatReading(r))));
     if (missing.length) output.append(node('small', '行情缺失或过期 · ' + missing.sort().join('、')));
+    if (limited.length) output.append(node('small', '交易所限流，请稍后重试 · ' + limited.sort().join('、')));
+    if (failed.length) output.append(node('small', '行情读取失败 · ' + failed.sort().join('、')));
     sendScan.hidden = ctx.demo || !rows.length;
     run.disabled = daily.disabled = false;
     stop.hidden = true;
@@ -205,7 +209,7 @@ export function createResearchDesk(deps: Dependencies) {
     });
   }
   const monitor = button('开始跟踪', ctx => {
-    if (ctx.demo || armed) return;
+    if (ctx.demo || armed || adapter.getStreamConnectionState() !== 'connected') return;
     if (!minVolume.validity.valid || !tolerance.validity.valid) return notify('量比和范围必须为非负数');
     const at = Date.now();
     const current = lines.value ? availableLines(at).find(d => d.drawing.id === lines.value) : undefined;
@@ -215,6 +219,7 @@ export function createResearchDesk(deps: Dependencies) {
       auto.box.checked, deps.prepareReview);
     auto.box.checked = false;
     if (!rule || ctx.key !== context()?.key) return setMonitoring('未开启跟踪');
+    rule.lastVersion = ctx.snapshot.meta.snapshotVersion;
     armed = rule;
     setMonitoring(rule.review ? '已授权一次 AI 复核，停止跟踪即可取消' : '正在跟踪，首次命中后停止');
   });
@@ -249,9 +254,8 @@ export function createResearchDesk(deps: Dependencies) {
     const { time, price } = alert.triggered;
     trigger({ text: date(time) + ' · ' + sources[alert.source] + ' ' + price + ' 触发价位 ' + alertTarget(alert, time) });
   }
-  function checkWatch(ctx: Context, at: number) {
-    if (ctx.demo) return;
-    const list = availableLines(at);
+  function refreshWatch() {
+    const list = availableLines(Date.now());
     const options = list.map(({ drawing: d }) => [d.id, d.kind + ' · ' + d.anchors[0]!.price] as [string, string]);
     const sign = JSON.stringify(options);
     if (lineOptions !== sign) {
@@ -265,13 +269,20 @@ export function createResearchDesk(deps: Dependencies) {
       history = history.filter(exists);
       displayEvents();
     }
-    if (!armed) return;
-    if (!exists(armed)) {
+    if (armed && !exists(armed)) {
       armed = undefined;
-      return setMonitoring('画线已改变或不可用，跟踪已停止');
+      setMonitoring('画线已改变或不可用，跟踪已停止');
     }
-    const line = list.find(d => d.fingerprint === armed?.line);
-    const hit = checkRule(armed, ctx.snapshot, at, line);
+  }
+  // Only called for a live bar successfully applied to the primary chart.
+  function onLiveBar(event: LiveBarEvent) {
+    if (!armed) return;
+    const ctx = context();
+    const at = event.meta.generatedAtMs;
+    if (!ctx || ctx.demo || ctx.key !== key || ctx.snapshot.meta.generatedAtMs !== at ||
+        ctx.snapshot.meta.snapshotVersion !== event.meta.snapshotVersion) return;
+    const line = armed.line ? availableLines(at).find(d => d.fingerprint === armed?.line) : undefined;
+    const hit = checkRule(armed, ctx.snapshot, Date.now(), adapter.getStreamConnectionState(), line);
     if (!hit) return;
     const description = line ? ' · 画线 ' + line.target + ' 附近 ±' + armed.tolerance + '%' : '';
     const item = { line: armed.line, text: date(at) + ' · 价格 ' + hit.price + description +
@@ -475,7 +486,13 @@ export function createResearchDesk(deps: Dependencies) {
       monitor.disabled = auto.box.disabled = follow.box.disabled = true;
     } else {
       follow.box.disabled = false;
-      if (armed || history.length || (root.open && !watch.hidden)) checkWatch(ctx, Date.now());
+      if (adapter.getStreamConnectionState() !== 'connected') {
+        armed = undefined;
+        auto.box.checked = false;
+        setMonitoring('实时 K 线未连接，跟踪已停止。恢复后请重新开启。');
+        monitor.disabled = auto.box.disabled = true;
+      } else if (!armed && monitor.disabled) setMonitoring('');
+      if (armed || history.length || (root.open && !watch.hidden)) refreshWatch();
     }
     if (decisions.length) updateOutcomes(ctx, Date.now());
   }
@@ -491,7 +508,7 @@ export function createResearchDesk(deps: Dependencies) {
   root.ontoggle = refresh;
   const timer = setInterval(() => { if (root.open || armed || selection) refresh(); }, 5000);
   return {
-    root, refresh, record, onTrigger,
+    root, refresh, record, onTrigger, onLiveBar,
     destroy() {
       destroyed = true;
       clearInterval(timer);

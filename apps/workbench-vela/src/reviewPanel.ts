@@ -7,7 +7,7 @@ import { kindLabels } from './sidePanels';
 import { editPanel } from './reviewEdits';
 import { ChartReview, checkedAttachment } from './chartReview';
 import { reviewContext } from './reviewContext';
-import { layerPanel, parseAssistantResponse, proposalDrawing, secondaryLayers } from './reviewLayers';
+import { layerPanel, parseAssistantResponse, proposalDrawing } from './reviewLayers';
 import { conversations, type ConversationTurn } from './conversations';
 import type { BridgeClient } from './bridgeClient';
 import './reviewPanel.css';
@@ -51,7 +51,7 @@ export function createReviewPanel(deps: {
   function refreshLayers(main: boolean) {
     const visible = new Set([...log.querySelectorAll<HTMLElement>('[data-group]')].map(el => el.dataset.group));
     const groups = new Map<string, DrawingIR[]>();
-    for (const d of main ? adapter.getDrawings() : secondaryLayers(ctx.target().chart, activeKey)) {
+    for (const d of main ? adapter.getDrawings() : adapter.getSecondaryDrawings()) {
       if (d.meta.author !== 'agent' || d.meta.private || !d.meta.tag?.startsWith('review:')) continue;
       const id = d.meta.tag.slice(7);
       if (visible.has(id)) continue;
@@ -73,6 +73,8 @@ export function createReviewPanel(deps: {
         restore(session);
         [...log.children].find(n => (n as HTMLElement).dataset.turn === id)?.scrollIntoView({ block: 'nearest' });
       }));
+      // A secondary group can be removed or adopted without a primary drawing event.
+      panel.addEventListener('click', refresh);
       savedLayers.append(panel);
     }
   }
@@ -521,8 +523,8 @@ export function createReviewPanel(deps: {
         expiresAt: question?.expiresAt ?? null };
     },
     read() {
+      if (localId || !review.published) return { question: null };
       refresh();
-      if (localId) return { question: null };
       if (review.published) { lock = true; if (!activity.includes('MCP 读取问题')) activity.push('MCP 读取问题'); }
       return review.read();
     },

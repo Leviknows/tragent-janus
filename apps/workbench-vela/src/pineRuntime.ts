@@ -156,10 +156,14 @@ export function createPineSession(adapter: Target, changed: (state: PineStatus) 
   function fail(source: string, error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     clearTimeout(timer);
-    const id = pending?.id;
-    pending = undefined;
-    if (!mounted.size) reset();
-    else if (id) chart?.indicators().find(handle => handle.id === id)?.remove();
+    if (!mounted.size) {
+      // reset needs the pending id to remove a failed first study.
+      reset();
+    } else {
+      const id = pending?.id;
+      pending = undefined;
+      if (id) chart?.indicators().find(handle => handle.id === id)?.remove();
+    }
     failure = { message, source };
     publish();
   }

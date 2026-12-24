@@ -5,6 +5,7 @@ import { describe, expect, expectTypeOf, it, onTestFinished, vi } from 'vitest';
 import {
   checkTheme, createTheme, TypedEventBus, Vela, type IChartRenderer, type IndicatorModel, type SerializedDrawing,
 } from '@luxalgo/vela';
+import { SecondaryDrawings } from '../secondaryDrawings.js';
 import en from '@luxalgo/vela/locales/en';
 import zhHans from '@luxalgo/vela/locales/zh-Hans';
 import { createTranslator, registeredLocales, registerLocale, widgetActions } from '@luxalgo/vela/plugin';
@@ -263,6 +264,30 @@ async function createDrawingSync() {
   onTestFinished(() => sync.dispose());
   return { chart, port, sync, notify };
 }
+
+it('restores secondary reviews from real Vela documents without losing edits or adopting reused native IDs', async () => {
+  const { chart } = await createChart();
+  const layers = new SecondaryDrawings();
+  const item = sketch(crypto.randomUUID());
+  item.text = 'AI';
+  Object.assign(item.meta, { author: 'agent', tag: 'review:turn', untrustedText: true, asOfMs: 100 });
+  const scope = 'BINANCE:BTCUSDT/1h';
+  const id = layers.add(chart, scope, item, null);
+  chart.drawings.update(id, { anchors: [{ time: 60, price: 120 }] });
+  chart.drawings.show(id, false);
+  layers.project(chart, scope, 99);
+  expect(chart.drawings.all()).toEqual([]);
+  expect(chart.drawings.canUndo()).toBe(false);
+  const own = chart.drawings.add('hline', { anchors: [{ time: 40, price: 80 }] })!;
+  layers.project(chart, scope, null);
+  const restored = chart.drawings.all().flatMap(d => layers.read(d, scope, null));
+  expect(restored).toHaveLength(2);
+  expect(restored.find(d => d.id === own.id)?.meta.author).toBe('owner');
+  expect(restored.find(d => d.id !== own.id)).toMatchObject({
+    visible: false, text: 'AI', anchors: [{ timeMs: 60, price: 120 }],
+    meta: { author: 'agent', tag: 'review:turn', untrustedText: true, asOfMs: 100 },
+  });
+});
 
 describe('VelaDrawingSync', () => {
   it('suppresses synchronous event echoes but accepts native edits until disposed', async () => {

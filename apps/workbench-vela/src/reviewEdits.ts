@@ -72,17 +72,19 @@ export function prepareEdit(adapter: VelaAdapter, question: ChartQuestion, raw: 
   }
   verify();
 
-  const forward: DrawingPatch = {}, reverse: DrawingPatch = {};
+  // The anchors may be old even when the analysis depends on much later bars.
+  const forward: DrawingPatch = { meta: { asOfMs: asOfMs ?? Date.now() } };
+  const reverse: DrawingPatch = { meta: { asOfMs: original.meta.asOfMs } };
   if (edit.anchors) {
     forward.anchors = edit.anchors;
     reverse.anchors = original.anchors;
   }
   if (edit.text !== undefined) {
     forward.text = edit.text;
-    forward.meta = { untrustedText: true };
+    forward.meta = { ...forward.meta, untrustedText: true };
     // The Vela adapter treats undefined as 'leave the label unchanged'.
     reverse.text = original.text ?? '';
-    reverse.meta = { untrustedText: original.meta.untrustedText };
+    reverse.meta = { ...reverse.meta, untrustedText: original.meta.untrustedText };
   }
   let applied = false;
   function apply() {

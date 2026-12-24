@@ -1,6 +1,6 @@
-import { normalizeVelaTimeframe, serializedToDrawingIr, type VelaAdapter } from '@tragent-janus/adapter-vela';
+import { normalizeVelaTimeframe, type VelaAdapter } from '@tragent-janus/adapter-vela';
 import {
-  formatMarketId, parseMarketId, OrderBookSchema, RecentTradesSchema, filterDrawingsForReplay,
+  formatMarketId, parseMarketId, OrderBookSchema, RecentTradesSchema,
   type Bar, type BarSnapshot, type ChartInsights, type MarketRef, type Timeframe,
 } from '@tragent-janus/protocol';
 import { type Frame, reviewFrame } from './chartReview';
@@ -107,13 +107,9 @@ export function reviewContext(adapter: VelaAdapter, bridge: BridgeClient) {
     const at = target();
     if (at.main) return adapter.getDrawings().filter(d => d.visible && !d.meta.private);
     if (at.asOfMs !== null || adapter.getDefaultOwnerPrivate()) return [];
-    return filterDrawingsForReplay(at.chart.drawings.toJSON().drawings
-      .filter(d => d.visible && !d.id.startsWith('janus-public:')).map(d => {
-        const item = serializedToDrawingIr(d, undefined, { author: 'owner', private: false, asOfMs: at.asOfMs, now: d.createdAt });
-        return { ...item, id: d.id };
-      }), at.asOfMs);
+    return adapter.getSecondaryDrawings().filter(d => d.visible && !d.meta.private);
   }
-  function frame(): Frame {
+  function frame(includeSelection = true): Frame {
     const at = target();
     const snap = at.main ? adapter.getCurrentSnapshot() : secondary?.target === at.target ? secondary.snapshot : null;
     if (!snap) throw Error('请先读取当前图格');
@@ -128,7 +124,7 @@ export function reviewContext(adapter: VelaAdapter, bridge: BridgeClient) {
     base.target = at.target;
     base.asOfMs = at.asOfMs;
     base.insights = contextData(adapter, snap);
-    if (range !== 'recent') {
+    if (includeSelection && range !== 'recent') {
       const bounds = range === 'visible' ? { from: base.visibleFromMs, to: base.visibleToMs }
         : focus?.target === at.target ? focus : undefined;
       if (!bounds) throw Error('请重新框选时间区间');

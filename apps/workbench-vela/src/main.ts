@@ -149,7 +149,7 @@ const quoteFeed = createQuoteFeed({
 const quotesMap = quoteFeed.quotes;
 
 function syncAlerts() {
-  quoteFeed.sync(catalog, alerts?.activeMarkets() ?? []);
+  quoteFeed.sync(catalog, alerts?.activeMarkets() ?? [], symbolFavorites);
 }
 
 function notify(message: string) {
@@ -573,6 +573,7 @@ function setStreamState(state: LiveStreamState) {
 function updateFavorites(next: Set<string>) {
   writeSymbolFavorites(next);
   symbolFavorites = next;
+  if (getMode() === 'live') syncAlerts();
   sidePanels?.renderWatchlist();
   hub?.refresh();
   // The picker reads favorites on open. A catalog refresh preserves its search and tab.
@@ -693,6 +694,7 @@ function syncLiveSubscription() {
       return;
     } finally { updatingStudies = false; }
     refreshMarket();
+    desk?.onLiveBar(event);
     if (event.bar.closed) tpo?.refresh();
     if (event.bar.closed || (!analysis && Date.now() - lastAnalysisMs >= 3000)) void refreshAnalysis();
   });

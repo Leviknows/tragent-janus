@@ -38,6 +38,17 @@ async function connect() {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('passes the venue retry delay through to history readers', async () => {
+  const { bridge, socket } = await connect();
+  const pending = bridge.rpc('get_bars', request);
+  socket.onmessage({ data: JSON.stringify({
+    id: socket.frames.at(-1)!.id, ok: false,
+    error: { code: 'RATE_LIMITED', message: 'Busy', details: { retryAfterMs: 1450 } },
+  }) });
+  await expect(pending).rejects.toMatchObject({ code: 'RATE_LIMITED', details: { retryAfterMs: 1450 } });
+  bridge.disconnect();
+});
+
 it.each([
   ['primary history', { ...request, before: Date.UTC(2026, 11, 1) }],
   ['secondary chart', { ...request, market: { ...market, symbol: 'ETHUSDT' } }],

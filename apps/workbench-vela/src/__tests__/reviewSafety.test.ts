@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { VelaAdapter } from '@tragent-janus/adapter-vela';
+import { DrawingSidecarStore, type VelaAdapter } from '@tragent-janus/adapter-vela';
 import { ChartQuestionSchema, type ChartQuestion, type DrawingIR } from '@tragent-janus/protocol';
 import { ChartReview } from '../chartReview';
 import { conversations } from '../conversations';
 import { createCommandHandler } from '../commands';
-import { beginMarketChange, pickBars, profileAt, targetOf } from '../reviewContext';
+import { beginMarketChange, pickBars, profileAt, reviewContext, targetOf } from '../reviewContext';
 import { parseAssistantResponse, proposalDrawing } from '../reviewLayers';
 
 const market = { venue: 'binance', marketType: 'spot', symbol: 'BTCUSDT' } as const;
@@ -75,6 +75,50 @@ describe('chart question evidence and authorization', () => {
       {native: {date:'2025-01-10', time:'14:00', groups:[]}},
     ]) expect(ChartQuestionSchema.safeParse({ ...replay,insights }).success).toBe(false);
     expect(ChartQuestionSchema.safeParse({ ...replay, selectedBars:bars }).success).toBe(false);
+  });
+
+  it('keeps the review cutoff even when a proposal points to a much older candle', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    for (const asOfMs of [null, 100]) {
+      const store = new DrawingSidecarStore();
+      const item = proposalDrawing({ ...question, asOfMs }, { kind: line.kind, anchors: line.anchors, text: 'Later result' });
+      store.add(item, 'agent');
+      const cutoff = asOfMs ?? 1_000;
+      expect(store.visibleForReplay(cutoff - 1)).toHaveLength(0);
+      expect(store.visibleForAgent(cutoff - 1)).toHaveLength(0);
+      expect(store.visibleForAgent(cutoff)).toEqual([item]);
+    }
+  });
+
+  it('keeps a draft reference and unfinished range across polling but rechecks sharing before publication', () => {
+    let click: ((point: { time: number }) => void) | undefined;
+    const chart = {
+      market: { symbol: 'BINANCE:BTCUSDT', timeframe: '1h' }, data: { canonicalSymbol: (s: string) => s },
+      getVisibleRange: () => ({ from: 0, to: 100 }), indicators: () => [],
+      renderer: { dataWindowReadout: () => null, onClick(fn: typeof click) { click = fn; return () => { click = undefined; }; } },
+    };
+    const item = structuredClone(line);
+    const adapter = {
+      getWorkspace: () => ({ active: { id: 'a', chart } }), getChart: () => chart, getGridLayout: () => 'single',
+      getCurrentSnapshot: () => ({ meta: question, bars }), getDisplayedBars: () => bars,
+      getViewportSnapshot: () => ({ ...question, replay: { asOfMs: null }, drawings: [item] }),
+      getReplayState: () => ({ asOfMs: null }),
+    } as unknown as VelaAdapter;
+    const ctx = reviewContext(adapter, {} as Parameters<typeof reviewContext>[1]);
+    const review = new ChartReview(ctx.frame);
+    review.reference(item.id);
+    ctx.select('pick', () => {});
+    click!({ time: 10 });
+    expect(review.read().question).toBeNull();
+    expect(review.refresh()).toBe(true);
+    expect(() => review.publish('Incomplete')).toThrow();
+    expect(review.referenceIds).toEqual([item.id]);
+    click!({ time: 30 });
+    expect(review.publish('Complete')).toMatchObject({ reference: item, selectedBars: bars.slice(1, 4) });
+    item.meta.private = true;
+    expect(review.read().question).toBeNull();
+    expect(review.referenceIds).toEqual([]);
   });
 
   it('allows only bounded proposal data and never trusts provider metadata or hidden actions', () => {

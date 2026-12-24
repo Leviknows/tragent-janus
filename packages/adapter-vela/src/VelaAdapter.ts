@@ -18,6 +18,7 @@ import {
 } from './canonicalIndicators.js';
 import { fromVelaLayout, registerJanusLayouts, toVelaLayout, type VelaGridLayout } from './gridLayouts.js';
 import { VelaDrawingSync } from './drawingSync.js';
+import { SecondaryDrawings } from './secondaryDrawings.js';
 import { ensureVelaZhLocale } from './locale.js';
 import { defaultResolveSymbolIcon } from './symbolIcons.js';
 
@@ -197,6 +198,7 @@ export class VelaAdapter implements ChartAdapter {
   private events: ChartAdapterEvents = {};
   private sync?: VelaDrawingSync;
   private readonly canonical = new VelaCanonicalManager();
+  private readonly secondary = new Map<string, SecondaryDrawings>();
   private readonly scriptingEngines = new Map<string, () => ScriptingEngine>();
   private readonly panels = new Map<string, { register(): void; unregister(): void }>();
   private gridLayout: VelaGridLayout = '1x1';
@@ -350,6 +352,7 @@ export class VelaAdapter implements ChartAdapter {
 
   private async createWorkspace(
     container: HTMLElement, cells?: Record<string, CellSeed>, sync?: VelaGridSync, primaryId?: string,
+    local?: ReadonlyMap<string, ReturnType<Vela['drawings']['toJSON']>>,
   ) {
     ensureVelaZhLocale();
     registerJanusLayouts();
@@ -429,8 +432,14 @@ export class VelaAdapter implements ChartAdapter {
         });
       });
       if (cell !== this.primary) {
+        const project = () => this.projectSecondary(cell);
+        chart.on('load:start', project);
+        chart.on('drawing:history', project);
+        chart.on('drawing:edited', project);
+        chart.on('drawing:replaced', () => this.secondary.get(cell.id)?.replaced(chart));
         chart.on('market:changed', () => {
           if (this.linkDrawings) this.projectLinkedDrawings();
+          else project();
         });
         if (this.snapshot) this.refreshCell(cell, !this.useInlineData);
       }
@@ -446,6 +455,8 @@ export class VelaAdapter implements ChartAdapter {
       this.gridLayout = fromVelaLayout(layout);
       this.projectLinkedDrawings();
     });
+    // Restore user sketches before load:start can re-project scoped reviews.
+    for (const [id, doc] of local ?? []) ws.cell(id)?.chart.drawings.fromJSON(doc);
     for (const cell of ws.cells()) wire(cell);
     for (const panel of this.panels.values()) panel.register();
     if (this.panels.size) ws.refreshActions();
@@ -856,7 +867,7 @@ export class VelaAdapter implements ChartAdapter {
   setGridLayout(layout: VelaGridLayout): void {
     const ws = this.getWorkspace();
     // Pooled cells retain their documents. Never park a copy its owner might revoke.
-    this.projectLinkedDrawings(false);
+    this.projectLinkedDrawings('park');
     if (this.primary) ws.setActiveCell(this.primary.id);
     ws.setLayout(toVelaLayout(layout));
     this.gridLayout = fromVelaLayout(ws.layout.id);
@@ -947,16 +958,55 @@ export class VelaAdapter implements ChartAdapter {
     this.projectLinkedDrawings();
   }
 
-  private projectLinkedDrawings(enabled = this.linkDrawings): void {
+  private secondaryScope(chart: Vela) {
+    const market = marketOf(chart, chart.market.symbol ?? '');
+    const timeframe = normalizeVelaTimeframe(chart.market.timeframe ?? '');
+    return market && timeframe ? formatMarketId(market) + '/' + timeframe : null;
+  }
+
+  private projectSecondary(cell: ChartCell) {
+    const layers = this.secondary.get(cell.id);
+    if (!layers || this.ws?.cell(cell.id) !== cell) return;
+    layers.project(cell.chart, this.secondaryScope(cell.chart), this.replay.asOfMs);
+  }
+
+  getSecondaryDrawings(): DrawingIR[] {
+    const cell = this.getWorkspace().active;
+    if (cell === this.primary) return [];
+    const layers = this.secondary.get(cell.id) ?? new SecondaryDrawings();
+    const scope = this.secondaryScope(cell.chart);
+    return cell.chart.drawings.all().flatMap(d =>
+      d.id.startsWith(copyPrefix) ? [] : layers.read(d, scope, this.replay.asOfMs));
+  }
+
+  addSecondaryDrawing(item: DrawingIR): string {
+    const cell = this.getWorkspace().active;
+    const scope = this.secondaryScope(cell.chart);
+    if (cell === this.primary || !scope) throw Error('请返回原图格');
+    const layers = this.secondary.get(cell.id) ?? new SecondaryDrawings();
+    this.secondary.set(cell.id, layers);
+    return layers.add(cell.chart, scope, item, this.replay.asOfMs);
+  }
+
+  adoptSecondaryDrawing(id: string): void {
+    const cell = this.getWorkspace().active;
+    if (cell === this.primary) return;
+    const doc = cell.chart.drawings.all().find(d => d.id === id);
+    if (doc) this.secondary.get(cell.id)?.adopt(doc);
+  }
+
+  private projectLinkedDrawings(mode?: 'park'): void {
     if (!this.ws || !this.primary || !this.sync) return;
     const primary = this.primary.chart;
     const market = marketOf(primary, primary.market.symbol ?? '');
     const symbol = market && formatMarketId(market);
-    const shared = enabled && this.snapshot && symbol === formatMarketId(this.snapshot.meta.market)
+    const shared = mode !== 'park' && this.linkDrawings && this.snapshot && symbol === formatMarketId(this.snapshot.meta.market)
       ? this.sync.publicSerializedDrawings() : [];
     for (const cell of this.ws.cells()) {
       if (cell === this.primary) continue;
       const chart = cell.chart;
+      if (mode === 'park') this.secondary.get(cell.id)?.project(chart, null, this.replay.asOfMs);
+      else this.projectSecondary(cell);
       const doc = chart.drawings.toJSON();
       const local = doc.drawings.filter(item => !item.id.startsWith(copyPrefix));
       const other = marketOf(chart, chart.market.symbol ?? '');
@@ -1103,7 +1153,7 @@ export class VelaAdapter implements ChartAdapter {
     const open = this.widgetCtx?.panels.openId();
     const active = ws.active.id;
     const primaryId = this.primary?.id;
-    this.projectLinkedDrawings(false);
+    this.projectLinkedDrawings('park');
     const seeds: Record<string, CellSeed> = {};
     const native = new Map<string, ReturnType<typeof nativeStudySettings>>();
     const local = new Map<string, ReturnType<Vela['drawings']['toJSON']>>();
@@ -1116,9 +1166,8 @@ export class VelaAdapter implements ChartAdapter {
       seeds[cell.id] = seed;
     }
     this.releaseWorkspace();
-    await this.createWorkspace(this.container, seeds, sync, primaryId);
+    await this.createWorkspace(this.container, seeds, sync, primaryId, local);
     const next = this.getWorkspace();
-    for (const [id, doc] of local) next.cell(id)?.chart.drawings.fromJSON(doc);
     this.drawings.ownerPrivate = ownerPrivate;
     this.drawings.store.replace(drawings);
     if (this.snapshot) {
@@ -1170,6 +1219,7 @@ export class VelaAdapter implements ChartAdapter {
     this.releaseWorkspace();
     this.container = undefined;
     this.panels.clear();
+    this.secondary.clear();
     this.scriptingEngines.clear();
     this.events = {};
     this.snapshot = null;

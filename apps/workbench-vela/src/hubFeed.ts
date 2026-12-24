@@ -13,8 +13,7 @@ const routes = [['binance', 'spot'], ['binance', 'perp'], ['okx', 'spot'], ['okx
 
 const validListing = /^(?:BINANCE(?:_PERP)?:[A-Z0-9]{1,26}USDT|OKX:[A-Z0-9]{1,26}-USDT|OKX_PERP:[A-Z0-9]{1,26}-USDT-SWAP)$/;
 
-// Favorites can outlive the short recently opened list. Reconstruct their
-// identity only. This list is never passed to the automatic quote subscription.
+// Use the same validated listing identities for saved favorites, the Hub and quote subscriptions.
 export function watchEntries(catalog: readonly SymbolCatalogEntry[], favorites: ReadonlySet<string>) {
   const result = new Map(catalog.map(entry => [entry.marketId, entry]));
   for (const marketId of favorites) {

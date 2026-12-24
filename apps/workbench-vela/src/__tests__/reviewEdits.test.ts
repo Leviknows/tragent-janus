@@ -19,7 +19,7 @@ function setup() {
   const chart = { market: { symbol: market.symbol, timeframe: '1h' }, data: { canonicalSymbol: () => market.symbol } };
   const ws = { active: { id: 'a', chart } };
   const clock = { asOfMs: 100 };
-  const meta = { market: { ...market }, timeframe: '1h' };
+  const meta = { market: { ...market }, timeframe: '1h', asOfMs: null };
   const writes = {
     addDrawing: vi.fn((item: DrawingIR) => store.add(item)),
     removeDrawing: vi.fn((id: string) => store.remove(id, 'owner')),
@@ -43,6 +43,34 @@ function setup() {
 }
 
 describe('owner-reviewed chart edits', () => {
+  it('hides later edits to old anchors from earlier chart and MCP reads, then restores the original cutoff', () => {
+    for (const patch of [{ text: 'Confirmed at 100' }, { anchors: [{ timeMs: 20, price: 99 }] }]) {
+      const { adapter, question, clock, store, original } = setup();
+      original.meta.asOfMs = 15;
+      store.replace([original]);
+      const restore = prepareEdit(adapter, question, { id: 'owner', action: 'update', ...patch }).apply();
+      expect(store.visibleForAgent(100)[0]).toMatchObject(patch);
+      clock.asOfMs = 50;
+      expect(adapter.getDrawings()).toHaveLength(0);
+      expect(store.visibleForAgent(50)).toHaveLength(0);
+      clock.asOfMs = 100;
+      restore();
+      expect(store.visibleForAgent(50)[0]).toMatchObject({ text: 'before', meta: { asOfMs: 15 } });
+    }
+  });
+
+  it('stamps a live edit even when the original drawing had no cutoff', () => {
+    const { adapter, question, clock, store } = setup();
+    Object.assign(clock, { asOfMs: null });
+    question.asOfMs = null;
+    question.target = 'single/a/BINANCE:BTCUSDT/1h/live';
+    const before = Date.now() - 1;
+    const restore = prepareEdit(adapter, question, { id: 'owner', action: 'update', text: 'Live' }).apply();
+    expect(store.visibleForAgent(before)).toHaveLength(0);
+    restore();
+    expect(store.visibleForAgent(before)[0]!.meta.asOfMs).toBeUndefined();
+  });
+
   it('previews safe text and numbers without writing, applies once, preserves permissions and restores only the chosen item', () => {
     const { adapter, question, original, store, writes } = setup();
     const raw = structuredClone(change);
@@ -55,7 +83,7 @@ describe('owner-reviewed chart edits', () => {
       text: change.text, anchors: change.anchors, meta: { author: 'owner', private: false, untrustedText: true },
     });
     expect(writes.updateDrawing.mock.calls[0]![1]).toEqual({
-      anchors: change.anchors, text: change.text, meta: { untrustedText: true },
+      anchors: change.anchors, text: change.text, meta: { untrustedText: true, asOfMs: 100 },
     });
     expect(() => plan.apply()).toThrow();
     store.add({ ...original, id: 'other' });

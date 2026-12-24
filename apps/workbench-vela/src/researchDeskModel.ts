@@ -1,4 +1,7 @@
-import { parseMarketId, TIMEFRAME_MS, type Bar, type BarSnapshot, type Timeframe } from '@tragent-janus/protocol';
+import {
+  JanusServiceError, parseMarketId, TIMEFRAME_MS,
+  type Bar, type BarSnapshot, type LiveStreamState, type MarketRef, type Timeframe,
+} from '@tragent-janus/protocol';
 import { z } from 'zod';
 import type { HubFeed } from './hubFeed';
 
@@ -85,37 +88,95 @@ export function conditionMet(ratio: number | undefined, volume: number, close: n
     (target == null || (target > 0 && Math.abs(close - target) / target * 100 <= tolerance + 1e-10));
 }
 
+function pause(ms: number, signal?: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+  });
+}
 
-// Share a single cutoff across all venues. Only two requests can be in flight.
+function rateLimited(error: unknown): error is JanusServiceError {
+  return error instanceof JanusServiceError && error.code === 'RATE_LIMITED';
+}
+
+// Each venue has its own bucket. A closed-only history read can take two pages,
+// so 300 ms between starts stays below the default eight pages per second.
 export async function scanMarkets(feed: Pick<HubFeed, 'getHistory'>, list: string[],
-  { at, demo, report }: { at: number; demo: boolean; report: boolean },
+  { at, demo, report, signal }: { at: number; demo: boolean; report: boolean; signal?: AbortSignal },
   valid: () => boolean, progress: (count: number) => void) {
-  const results: ResearchRow[] = [], missing: string[] = [];
-  let index = 0;
-  async function worker() {
-    while (index < list.length && valid()) {
-      const id = list[index++]!;
+  const results: ResearchRow[] = [], missing: string[] = [], limited: string[] = [], failed: string[] = [];
+  const active = () => !signal?.aborted && valid();
+  const timeframes = report ? ['1d'] as const : frames;
+  const update = () => progress(results.length + missing.length + limited.length + failed.length);
+  type Visit = { id: string; market: MarketRef };
+  const queues = new Map<MarketRef['venue'], Visit[]>();
+  for (const id of list) {
+    try {
+      const market = parseMarketId(id);
+      const queue = queues.get(market.venue) ?? [];
+      queue.push({ id, market });
+      queues.set(market.venue, queue);
+    } catch { failed.push(id); }
+  }
+  async function worker(queue: Visit[]) {
+    let next = 0, suspended = false;
+    async function read(market: MarketRef, timeframe: Timeframe) {
+      for (let retry = 0; active(); retry++) {
+        const delay = next - Date.now();
+        if (delay > 0) await pause(delay, signal);
+        if (!active()) return;
+        next = demo ? 0 : Date.now() + 300;
+        try {
+          return await feed.getHistory(market, timeframe, demo ? null : at, 24);
+        } catch (error) {
+          if (!rateLimited(error)) throw error;
+          const hint = error.details?.retryAfterMs;
+          const backoff = Math.max(500 * 2 ** retry, typeof hint === 'number' && Number.isFinite(hint) ? hint : 0);
+          next = Date.now() + backoff;
+          suspended = backoff > 5000;
+          if (retry === 3 || suspended) throw error;
+        }
+      }
+    }
+    for (const { id, market } of queue) {
+      if (!active()) return;
+      // Respect a long venue cooldown without keeping the whole watchlist waiting.
+      if (suspended) {
+        limited.push(id);
+        update();
+        continue;
+      }
       try {
-        const market = parseMarketId(id);
-        const readings = [];
-        for (const timeframe of report ? ['1d' as const] : frames) {
-          if (!valid()) return;
-          const snap = await feed.getHistory(market, timeframe, demo ? null : at, 24);
+        const readings: Study[] = [];
+        for (const timeframe of timeframes) {
+          const snap = await read(market, timeframe);
+          if (!snap || !active()) return;
           const value = study(snap.bars, timeframe, at, !demo);
-          if (!value) throw Error('行情不完整');
+          if (!value) break;
           readings.push(value);
         }
-        results.push({ id, readings });
-      } catch { missing.push(id); }
-      if (valid()) progress(results.length + missing.length);
+        if (readings.length === timeframes.length) results.push({ id, readings });
+        else missing.push(id);
+      } catch (error) {
+        (rateLimited(error) ? limited : failed).push(id);
+      }
+      if (active()) update();
     }
   }
-  await Promise.all([worker(), worker()]);
-  return valid() ? { results, missing } : undefined;
+  await Promise.all(Array.from(queues.values(), worker));
+  return active() ? { results, missing, limited, failed } : undefined;
 }
 
 export type ReviewAction = (prompt: string, lineId?: string) => void;
-export type Rule = { line?: string; tolerance: number; volume: number; after: number; review?: ReviewAction };
+export type Rule = {
+  line?: string; tolerance: number; volume: number; after: number; review?: ReviewAction;
+  lastTick?: number; lastVersion?: string;
+};
 
 export function armRule(options: Pick<Rule, 'line' | 'volume' | 'tolerance'>, auto: boolean,
   authorize?: () => ReviewAction | undefined): Rule | undefined {
@@ -134,11 +195,18 @@ export function armRule(options: Pick<Rule, 'line' | 'volume' | 'tolerance'>, au
   return rule;
 }
 
-export function checkRule(rule: Rule, snapshot: BarSnapshot, at: number, line?: { fingerprint: string; target: number }) {
+export function checkRule(rule: Rule, snapshot: BarSnapshot, now: number, state: LiveStreamState | undefined,
+  line?: { fingerprint: string; target: number }) {
   const { bars, meta } = snapshot;
   const bar = bars.at(-1);
-  if (!bar || meta.asOfMs !== null || meta.generatedAtMs < rule.after || at - meta.generatedAtMs > 15_000 ||
-      meta.generatedAtMs > at + 5000 || rule.line !== line?.fingerprint) return;
+  const at = meta.generatedAtMs;
+  if (state !== 'connected' || !bar || meta.asOfMs !== null || at <= (rule.lastTick ?? rule.after) ||
+      now - at > 15_000 || at > now + 5000 || rule.line !== line?.fingerprint) return;
+  // Consume misses too. A later timer, duplicate delivery or moving trendline
+  // must never turn the same quote into a new match.
+  rule.lastTick = at;
+  if (rule.lastVersion === meta.snapshotVersion) return;
+  rule.lastVersion = meta.snapshotVersion;
   const reading = study(bars, meta.timeframe, at);
   // Never synthesize a trigger from a candle that had closed before the rule existed.
   if (!line && !(reading && reading.at > rule.after)) return;

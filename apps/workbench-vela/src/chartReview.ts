@@ -39,7 +39,7 @@ export class ChartReview {
   private generation = 0;
   private capturing = false;
 
-  constructor(private readonly current: () => Frame) {}
+  constructor(private readonly current: (includeSelection?: boolean) => Frame) {}
 
   get referenceIds() { return [...this.refs.keys()]; }
   get referenceId() { return this.referenceIds[0]; }
@@ -58,7 +58,8 @@ export class ChartReview {
   refresh() {
     if (this.key === undefined) return true;
     let frame: Frame;
-    try { frame = this.current(); } catch { this.reset(); return false; }
+    // Access checks must still run while the owner is choosing the second endpoint.
+    try { frame = this.current(false); } catch { this.reset(); return false; }
     if (context(frame) !== this.key || Date.now() >= (this.pending?.expiresAt ?? Infinity) ||
         this.referenceIds.some(id => fingerprint(frame, id) !== this.refs.get(id)) ||
         (this.picture && !stillShared(this.picture.frame, frame))) {
@@ -71,7 +72,7 @@ export class ChartReview {
   reference(id?: string) {
     if (this.pending || this.capturing) throw new Error('请先撤回问题或等待截图完成');
     if (!this.refresh()) throw new Error('请重新附加截图或引用');
-    const frame = this.current();
+    const frame = this.current(false);
     if (id && this.picture && !this.picture.frame.drawings.some(d => d.id === id)) {
       throw new Error('请先移除截图，再引用新增的画线');
     }
@@ -124,7 +125,7 @@ export class ChartReview {
   }
 
   read() {
-    return { question: this.refresh() ? this.pending ?? null : null };
+    return { question: this.pending && this.refresh() ? this.pending : null };
   }
 
   answer(raw: unknown): { question: ChartQuestion; reply: ChartReply } {

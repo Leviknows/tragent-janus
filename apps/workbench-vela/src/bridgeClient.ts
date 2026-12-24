@@ -114,8 +114,11 @@ export class BridgeClient {
         if (frame.ok === true) pending.resolve(frame.result);
         else {
           const code = JanusErrorCodeSchema.safeParse(frame.error?.code);
+          const retry = frame.error?.details?.retryAfterMs;
+          const details = code.data === 'RATE_LIMITED' && Number.isFinite(retry) && retry > 0
+            ? { retryAfterMs: retry } : undefined;
           pending.reject(new JanusServiceError(code.data ?? 'UPSTREAM_ERROR',
-            String(frame.error?.message ?? '本机桥请求失败')));
+            String(frame.error?.message ?? '本机桥请求失败'), code.data === 'RATE_LIMITED' ? 429 : 500, details));
         }
       };
     });

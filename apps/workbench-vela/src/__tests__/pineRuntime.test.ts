@@ -48,6 +48,19 @@ async function fixture() {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('local Pine session', () => {
+  it('removes the failed first study before releasing its worker, including on retries', async () => {
+    const { session, handles, emit, worker } = await fixture();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await session.execute(example);
+      const id = [...handles.keys()].at(-1)!;
+      emit('indicator:error', { id, error: new Error('line 8') });
+      expect(handles.size).toBe(0);
+      expect(session.studies()).toHaveLength(0);
+      expect(worker.terminate).toHaveBeenCalledTimes(attempt);
+      session.reset();
+    }
+  });
+
   it('uses a one-run diagnostic grant once and drops it on success, stop or replay', async () => {
     for (const mode of ['failed', 'complete', 'cancel', 'replay']) {
       const { session, complete, handles, emit, snapshot } = await fixture();

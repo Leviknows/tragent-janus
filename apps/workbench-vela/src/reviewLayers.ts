@@ -1,4 +1,4 @@
-import { kindToVelaType, serializedToDrawingIr, type VelaAdapter, type Vela } from '@tragent-janus/adapter-vela';
+import type { VelaAdapter } from '@tragent-janus/adapter-vela';
 import { EditProposalSchema, ProposalSchema, type ChartQuestion, type DrawingIR, type Proposal } from '@tragent-janus/protocol';
 import { targetOf } from './reviewContext';
 
@@ -10,7 +10,7 @@ export function proposalDrawing(q: ChartQuestion, value: unknown): DrawingIR {
     ...item, id: crypto.randomUUID(), visible: true, locked: false,
     style: { color: '#8b82ee', lineWidth: 2, lineStyle: 'dashed', fillColor: '#8b82ee', fillOpacity: 0.12 },
     meta: { private: false, author: 'agent', tag: 'review:' + q.questionId, untrustedText: true,
-      createdAtMs: now, updatedAtMs: now, asOfMs: q.asOfMs },
+      createdAtMs: now, updatedAtMs: now, asOfMs: q.asOfMs ?? now },
   };
 }
 
@@ -70,23 +70,6 @@ function preview(q: Pick<ChartQuestion, 'recentBars'>, items: DrawingIR[]) {
   return svg;
 }
 
-// Vela owns secondary drawings and can reuse IDs after a cell is reloaded.
-// Keep only the handles created in this cell, scoped to its current document.
-const layers = new WeakMap<Vela, Map<string, {target: string; item: DrawingIR; created: number}>>();
-export function secondaryLayers(chart: Vela, target: string) {
-  const entries = layers.get(chart);
-  if (!entries?.size) return [];
-  const result: DrawingIR[] = [];
-  for (const d of chart.drawings.all()) {
-    const link = entries.get(d.id);
-    if (!link || link.target !== target || link.created !== d.createdAt) continue;
-    const item = serializedToDrawingIr(d, link.item);
-    item.meta = link.item.meta;
-    result.push(item);
-  }
-  return result;
-}
-
 export function layerPanel(
   adapter: VelaAdapter, question: Pick<ChartQuestion, 'target'|'questionId'|'expiresAt'> & Partial<Pick<ChartQuestion,'recentBars'>>, items: DrawingIR[], notify: (msg: string) => void,
   stillValid?: () => boolean,
@@ -98,8 +81,6 @@ export function layerPanel(
   const labels: Record<string, string> = { trend_line: '趋势线', ray: '射线', horizontal_line: '水平线',
     vertical_line: '垂直线', text: '注释', rectangle: '矩形' };
   const chart = targetOf(adapter).chart;
-  const secondary = layers.get(chart) ?? new Map();
-  if (!layers.has(chart)) layers.set(chart, secondary);
   if (question.recentBars) host.append(preview({ recentBars: question.recentBars }, items));
   host.dataset.group = question.questionId;
   for (const item of items) {
@@ -130,12 +111,12 @@ export function layerPanel(
   function remove(main: boolean) {
     for (const id of ids.splice(0)) {
       if (!owns(id, main)) continue;
-      if (!main) { chart.drawings.remove(id); secondary.delete(id); }
+      if (!main) chart.drawings.remove(id);
       else adapter.removeDrawing(id);
     }
   }
   function owns(id: string, main: boolean) {
-    const drawings = main ? adapter.getDrawings() : secondaryLayers(chart, question.target!);
+    const drawings = main ? adapter.getDrawings() : adapter.getSecondaryDrawings();
     return drawings.some(d => d.id === id && d.meta.author === 'agent' &&
       d.meta.tag === 'review:' + question.questionId && !d.meta.private);
   }
@@ -148,17 +129,7 @@ export function layerPanel(
         if (!stillValid() || Date.now() >= (question.expiresAt ?? 0)) throw Error('引用已失效，请重新提问');
         try {
           for (const item of items) {
-            if (main) ids.push(adapter.addDrawing(item, 'agent'));
-            else {
-              const added = chart.drawings.add(kindToVelaType(item.kind), {
-                anchors: item.anchors.map(a => ({ time: a.timeMs, price: a.price })),
-                style: { lineColor: item.style.color, lineStyle: 'dashed' },
-                text: item.text ? { value: item.text, size: 'normal', hAlign: 'left', vAlign: 'top' } : undefined,
-              });
-              if (!added) throw Error('当前图格无法绘制');
-              secondary.set(added.id, {target: question.target!, created: added.createdAt, item: {...item, id: added.id}});
-              ids.push(added.id);
-            }
+            ids.push(main ? adapter.addDrawing(item, 'agent') : adapter.addSecondaryDrawing(item));
           }
         } catch (err) { remove(main); throw err; }
         hidden = false;
@@ -178,7 +149,7 @@ export function layerPanel(
       action('转为我的画线', main => {
         for (const id of ids) {
           if (!owns(id, main)) continue;
-          if (!main) { chart.drawings.show(id, true); secondary.delete(id); }
+          if (!main) { chart.drawings.show(id, true); adapter.adoptSecondaryDrawing(id); }
           else adapter.updateDrawing(id, { visible: true, meta: { author: 'owner', tag: undefined } });
         }
         row.replaceChildren();

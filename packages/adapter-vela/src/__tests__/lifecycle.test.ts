@@ -47,6 +47,17 @@ class TestChart extends TypedEventBus<VelaEventMap> {
   document: DrawingsDocument = { version: 1, drawings: [] };
   drawings = {
     all: () => this.document.drawings,
+    add: (type: string, init: Partial<SerializedDrawing>) => {
+      const doc = { ...init, id: 'd' + (this.document.drawings.length + 1), type,
+        createdAt: 123, visible: true, locked: false, zIndex: 1 } as SerializedDrawing;
+      this.document.drawings.push(doc);
+      this.emit('drawing:created', { id: doc.id });
+      return doc;
+    },
+    remove: (id: string) => {
+      this.document.drawings = this.document.drawings.filter(d => d.id !== id);
+      this.emit('drawing:removed', { id });
+    },
     toJSON: () => structuredClone(this.document),
     fromJSON: (doc: DrawingsDocument) => {
       this.document = structuredClone(doc);
@@ -631,6 +642,87 @@ describe('VelaAdapter grid', () => {
     expect(ws.restoreState).toHaveBeenCalledWith(expect.objectContaining({
       sync: { drawings: false, viewport: true },
     }));
+  });
+
+  function reviewItem(id: string, asOfMs: number) {
+    const item = sketch(id, 10);
+    Object.assign(item.meta, { author: 'agent', tag: 'review:turn', untrustedText: true, asOfMs });
+    return item;
+  }
+
+  it('scopes secondary reviews to the cell, canonical market, timeframe and knowledge cutoff', async () => {
+    const { adapter, ws, chart } = await setup();
+    adapter.setGridLayout('2x2');
+    ws.setActiveCell('c2');
+    const second = ws.chart;
+    const local = drawingIrToSerialized(sketch('mine', 0), 'own');
+    second.drawings.fromJSON({ version: 1, drawings: [local] });
+    adapter.addSecondaryDrawing(reviewItem('future', 250));
+    expect(second.drawings.all().map(d => d.text?.value)).toEqual(['mine', 'future']);
+    expect(chart.drawings.all()).toEqual([]);
+    ws.setActiveCell('c3');
+    expect(adapter.getSecondaryDrawings()).toEqual([]);
+    ws.setActiveCell('c2');
+    await second.setMarket({ symbol: 'BINANCE:ETHUSDT' });
+    expect(second.drawings.all()).toEqual([local]);
+    expect(adapter.getSecondaryDrawings().map(d => d.text)).toEqual(['mine']);
+    // Reuse the same native ID and creation time on a different symbol.
+    adapter.addSecondaryDrawing(reviewItem('other', 100));
+    await second.setMarket({ symbol: 'BINANCE:BTCUSDT', timeframe: '5' });
+    expect(second.drawings.all()).toEqual([local]);
+    await second.setMarket({ timeframe: '60' });
+    expect(second.drawings.all().map(d => d.text?.value)).toEqual(['mine', 'future']);
+    adapter.replayTo(200);
+    expect(second.drawings.all()).toEqual([local]);
+    expect(adapter.getSecondaryDrawings().map(d => d.text)).toEqual(['mine']);
+    adapter.replayTo(250);
+    expect(second.drawings.all().map(d => d.text?.value)).toEqual(['mine', 'future']);
+    adapter.exitReplay();
+    await second.setMarket({ symbol: 'BINANCE:ETHUSDT' });
+    expect(second.drawings.all().map(d => d.text?.value)).toEqual(['mine', 'other']);
+  });
+
+  it('preserves provenance, visibility and group removal after a renderer remount', async () => {
+    const { adapter, ws } = await setup({
+      onChartCreated(chart, id) {
+        // The SDK starts a feed while createWorkspace is still wiring its cells.
+        if (id === 'c2') (chart as unknown as TestChart).emit('load:start', {
+          symbol: 'BINANCE:BTCUSDT', timeframe: '1h', firstLoad: true,
+        });
+      },
+    });
+    adapter.setGridLayout('1x2');
+    ws.setActiveCell('c2');
+    const first = adapter.addSecondaryDrawing(reviewItem('line', 200));
+    adapter.addSecondaryDrawing(reviewItem('note', 200));
+    ws.chart.drawings.all()[0]!.visible = false;
+    expect(adapter.getSecondaryDrawings()[0]).toMatchObject({
+      id: first, visible: false, meta: { author: 'agent', tag: 'review:turn', untrustedText: true, asOfMs: 200 },
+    });
+    await adapter.setRendererMode('webgl');
+    const chart = adapter.getWorkspace().active.chart;
+    expect(chart).not.toBe(ws.chart);
+    const group = adapter.getSecondaryDrawings().filter(d => d.meta.tag === 'review:turn');
+    expect(group.map(d => d.visible)).toEqual([false, true]);
+    for (const d of group) chart.drawings.remove(d.id);
+    adapter.replayTo(100);
+    adapter.exitReplay();
+    expect(adapter.getSecondaryDrawings()).toEqual([]);
+    expect(chart.drawings.all()).toEqual([]);
+  });
+
+  it('keeps the analysis cutoff and untrusted label when converting a secondary layer to an owner drawing', async () => {
+    const { adapter, ws } = await setup();
+    adapter.setGridLayout('1x2');
+    ws.setActiveCell('c2');
+    const id = adapter.addSecondaryDrawing(reviewItem('line', 200));
+    adapter.adoptSecondaryDrawing(id);
+    expect(adapter.getSecondaryDrawings()[0]!.meta).toMatchObject({ author: 'owner', untrustedText: true, asOfMs: 200 });
+    expect(adapter.getSecondaryDrawings()[0]!.meta.tag).toBeUndefined();
+    adapter.replayTo(100);
+    expect(ws.chart.drawings.all()).toEqual([]);
+    adapter.exitReplay();
+    expect(adapter.getSecondaryDrawings()[0]!.meta.author).toBe('owner');
   });
 
   it('mirrors locked public copies only to the same market and immediately retracts private or future copies', async () => {

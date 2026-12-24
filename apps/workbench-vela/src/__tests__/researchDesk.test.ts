@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { parseMarketId, TIMEFRAME_MS, type Bar, type BarSnapshot, type MarketRef, type Timeframe } from '@tragent-janus/protocol';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { JanusServiceError, parseMarketId, TIMEFRAME_MS, type Bar, type BarSnapshot, type MarketRef, type Timeframe } from '@tragent-janus/protocol';
 import type { VelaAdapter } from '@tragent-janus/adapter-vela';
 import type { BridgeClient } from '../bridgeClient';
 import { createHubFeed, type MarketMode } from '../hubFeed';
@@ -23,6 +23,7 @@ function candles(timeframe: Timeframe, sign = 1): Bar[] {
 }
 
 describe('watchlist research', () => {
+  afterEach(() => vi.useRealTimers());
   it('requires a full, recent, contiguous sample and excludes incomplete and future candles', () => {
     const bars = candles('15m');
     const expected = study(bars, '15m', at);
@@ -51,16 +52,94 @@ describe('watchlist research', () => {
   });
 
   it('pins a common cutoff, isolates failed venues and explicitly counts flat days', async () => {
+    vi.useFakeTimers({ now: at });
     const getHistory = vi.fn(async (market: MarketRef, frame: Timeframe, cutoff: number | null) => {
       expect(cutoff).toBe(at);
       if (market.venue === 'okx') throw Error('No data');
       const bars = candles(frame, market.marketType === 'spot' ? 1 : 0);
       return { bars } as BarSnapshot;
     });
-    const result = await scanMarkets({ getHistory }, list, { at, report: true, demo: false }, () => true, vi.fn());
-    expect(result?.missing).toEqual(['OKX:ETH-USDT']);
+    const task = scanMarkets({ getHistory }, list, { at, report: true, demo: false }, () => true, vi.fn());
+    await vi.runAllTimersAsync();
+    const result = await task;
+    expect(result?.failed).toEqual(['OKX:ETH-USDT']);
     expect(dailySummary(result!.results)).toContain('2025-12-31 UTC · 涨 1 · 跌 0 · 平 1');
     expect(getHistory).toHaveBeenCalledTimes(3);
+  });
+
+  it('paces ten same-venue scans even when each request costs two candle pages', async () => {
+    vi.useFakeTimers({ now: at });
+    const ids = Array.from({ length: 10 }, (_, i) => 'BINANCE:TEST' + i + 'USDT');
+    let tokens = 15, last = at, throttled = 0;
+    const getHistory = vi.fn(async (_market: MarketRef, frame: Timeframe, _cutoff: number | null) => {
+      tokens = Math.min(15, tokens + (Date.now() - last) * 8 / 1000);
+      last = Date.now();
+      if (tokens < 2) {
+        throttled++;
+        throw new JanusServiceError('RATE_LIMITED', 'Busy');
+      }
+      tokens -= 2;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return { bars: candles(frame) } as BarSnapshot;
+    });
+    const task = scanMarkets({ getHistory }, ids, { at, report: false, demo: false }, () => true, vi.fn());
+    await vi.runAllTimersAsync();
+    const result = await task;
+    expect(result?.results).toHaveLength(10);
+    expect(getHistory).toHaveBeenCalledTimes(30);
+    expect(getHistory.mock.calls.every(([, , cutoff]) => cutoff === at)).toBe(true);
+    expect(throttled).toBe(0);
+  });
+
+  it('honors retry delays without blocking other venues or confusing incomplete data with rate limits', async () => {
+    vi.useFakeTimers({ now: at });
+    let tries = 0;
+    const getHistory = vi.fn(async (market: MarketRef, frame: Timeframe) => {
+      if (market.venue === 'okx') return { bars: candles(frame).slice(1) } as BarSnapshot;
+      if (market.marketType === 'perp' || tries++ === 0) {
+        throw new JanusServiceError('RATE_LIMITED', 'Busy', 429, { retryAfterMs: 1200 });
+      }
+      return { bars: candles(frame) } as BarSnapshot;
+    });
+    const task = scanMarkets({ getHistory }, list, { at, report: true, demo: false }, () => true, vi.fn());
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(getHistory).toHaveBeenCalledTimes(2);
+    expect(getHistory.mock.calls[1]![0].venue).toBe('okx');
+    await vi.runAllTimersAsync();
+    const result = await task;
+    expect(result?.results.map(r => r.id)).toEqual([list[0]]);
+    expect(result?.missing).toEqual([list[1]]);
+    expect(result?.limited).toEqual([list[2]]);
+    expect(getHistory.mock.calls.filter(([m]) => m.marketType === 'perp')).toHaveLength(4);
+  });
+
+  it('skips only the venue in a long cooldown and reports the whole backlog as rate limited', async () => {
+    const getHistory = vi.fn(async (market: MarketRef, frame: Timeframe) => {
+      if (market.venue === 'binance') throw new JanusServiceError('RATE_LIMITED', 'Busy', 429, { retryAfterMs: 60000 });
+      return { bars: candles(frame) } as BarSnapshot;
+    });
+    const progress = vi.fn();
+    const result = await scanMarkets({ getHistory }, list, { at, report: true, demo: false }, () => true, progress);
+    expect(getHistory).toHaveBeenCalledTimes(2);
+    expect(progress).toHaveBeenLastCalledWith(3);
+    expect(result?.limited).toEqual([list[0], list[2]]);
+    expect(result?.results.map(r => r.id)).toEqual([list[1]]);
+  });
+
+  it('stops a waiting scan immediately and never retries after cancellation', async () => {
+    vi.useFakeTimers({ now: at });
+    const controller = new AbortController();
+    const getHistory = vi.fn().mockRejectedValue(new JanusServiceError('RATE_LIMITED', 'Busy'));
+    const progress = vi.fn();
+    const task = scanMarkets({ getHistory }, list.slice(0, 1),
+      { at, report: false, demo: false, signal: controller.signal }, () => true, progress);
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    await vi.runAllTimersAsync();
+    expect(await task).toBeUndefined();
+    expect(Date.now()).toBe(at + 10);
+    expect(getHistory).toHaveBeenCalledOnce();
+    expect(progress).not.toHaveBeenCalled();
   });
 
   it('invalidates late work and starts no further reads after entering replay', async () => {
@@ -175,19 +254,37 @@ describe('one-shot review authorization', () => {
     const rule = { ...options, after: at - 10 };
     const line = { fingerprint: options.line, target: 99 };
     snapshot.bars.push({ openMs: at, closeMs: at + 3600000, open: 100, close: 99, high: 100, low: 98, volume: 42, closed: false });
-    expect(checkRule(rule, snapshot, at, line)?.price).toBe(99);
-    expect(checkRule(rule, snapshot, at, { ...line, fingerprint: 'edited' })).toBeUndefined();
-    expect(checkRule(rule, snapshot, at)).toBeUndefined();
-    expect(checkRule(rule, snapshot, at + 16000, line)).toBeUndefined();
-    expect(checkRule({ ...rule, after: at + 1 }, snapshot, at, line)).toBeUndefined();
+    expect(checkRule(rule, snapshot, at, 'connected', { ...line, fingerprint: 'edited' })).toBeUndefined();
+    expect(checkRule(rule, snapshot, at, 'connected')).toBeUndefined();
+    expect(checkRule(rule, snapshot, at + 16000, 'connected', line)).toBeUndefined();
+    expect(checkRule({ ...rule, after: at + 1 }, snapshot, at, 'connected', line)).toBeUndefined();
+    expect(checkRule(rule, snapshot, at, 'connected', line)?.price).toBe(99);
     snapshot.meta.asOfMs = at;
-    expect(checkRule(rule, snapshot, at, line)).toBeUndefined();
+    expect(checkRule({ ...options, after: at - 10 }, snapshot, at, 'connected', line)).toBeUndefined();
+  });
+  it('never reuses a quote as the trendline moves or accepts a disconnected, repeated or out-of-order tick', async () => {
+    const snapshot = await localFixture(parseMarketId(list[0]!), '1h', 30);
+    snapshot.bars.push({ openMs: at, closeMs: at + 3600000, open: 100, close: 100, high: 100, low: 98, volume: 42, closed: false });
+    const rule = { ...options, tolerance: .1, after: at - 10 };
+    const line = { fingerprint: options.line, target: 99.95 };
+    for (const state of [undefined, 'connecting', 'reconnecting', 'disconnected', 'error'] as const) {
+      expect(checkRule(rule, snapshot, at, state, line)).toBeUndefined();
+    }
+    expect(checkRule(rule, snapshot, at, 'connected', { ...line, target: 99.85 })).toBeUndefined();
+    expect(checkRule(rule, snapshot, at + 5000, 'connected', line)).toBeUndefined();
+    snapshot.meta.generatedAtMs = at + 5000;
+    expect(checkRule(rule, snapshot, at + 5000, 'connected', line)).toBeUndefined();
+    snapshot.meta.snapshotVersion = 'f'.repeat(64);
+    snapshot.meta.generatedAtMs = at - 1;
+    expect(checkRule(rule, snapshot, at + 5000, 'connected', line)).toBeUndefined();
+    snapshot.meta.generatedAtMs = at + 6000;
+    expect(checkRule(rule, snapshot, at + 6000, 'connected', line)?.price).toBe(100);
   });
   it('requires a newly completed candle for a volume-only rule', async () => {
     const snapshot = await localFixture(parseMarketId(list[0]!), '1h', 21);
     snapshot.bars = candles('1h');
     const rule = { volume: 2, tolerance: 0, after: at - 1 };
-    expect(checkRule(rule, snapshot, at)).toEqual({ price: 120, ratio: 2.5 });
-    expect(checkRule({ ...rule, after: at }, snapshot, at)).toBeUndefined();
+    expect(checkRule({ ...rule, after: at }, snapshot, at, 'connected')).toBeUndefined();
+    expect(checkRule(rule, snapshot, at, 'connected')).toEqual({ price: 120, ratio: 2.5 });
   });
 });
