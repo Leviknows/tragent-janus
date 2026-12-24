@@ -15,19 +15,24 @@ export function createHubFeed(bridge: BridgeClient, getMode: () => MarketMode) {
     cache.clear();
   }
 
-  async function getDailyBars(market: MarketRef): Promise<readonly Bar[]> {
+  async function getDailyBars(market: MarketRef, extended = false): Promise<readonly Bar[]> {
     const mode = getMode();
     if (mode !== 'offline' && mode !== 'live') return [];
     const request = epoch;
     const id = formatMarketId(market);
-    const key = mode + ':' + id;
+    const key = mode + ':' + id + (extended ? ':extended' : '');
+    const limit = extended ? 370 : 100;
     let hit = cache.get(key);
+    if (!extended) {
+      const longer = cache.get(key + ':extended');
+      if (longer && longer.expires > Date.now()) hit = longer;
+    }
     if (!hit || hit.expires <= Date.now()) {
       const data = (async () => {
         const snapshot = mode === 'offline'
-          ? await localFixture(market, '1d', 100)
+          ? await localFixture(market, '1d', limit)
           : BarSnapshotSchema.parse(await bridge.rpc('get_bars', {
-            market, timeframe: '1d', limit: 100, includeUnclosed: false,
+            market, timeframe: '1d', limit, includeUnclosed: false,
           }));
         if (snapshot.meta.timeframe !== '1d' || formatMarketId(snapshot.meta.market) !== id ||
             snapshot.meta.asOfMs !== null) throw new Error('日线与请求不匹配');

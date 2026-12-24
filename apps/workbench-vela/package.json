@@ -10,6 +10,11 @@
     "e2e": "node scripts/e2e-verify.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4",
+    "@lezer/highlight": "^1.2.5",
     "@luxalgo/vela-ui": "0.4.7",
     "@tragent-janus/adapter-vela": "workspace:*",
     "@tragent-janus/protocol": "workspace:*",

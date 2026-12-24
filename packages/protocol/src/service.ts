@@ -125,6 +125,7 @@ export class JanusServiceError extends Error {
 
 export interface MarketCoreService {
   getBars(req: GetBarsRequest): Promise<BarSnapshot>;
+  getMarkPrice?(req: LiveMarketRequest): Promise<MarketQuote>;
   getOrderBook?(req: LiveMarketRequest): Promise<OrderBook>;
   getRecentTrades?(req: LiveMarketRequest): Promise<RecentTrades>;
   getSnapshot(snapshotVersion: SnapshotVersion): Promise<BarSnapshot | null>;

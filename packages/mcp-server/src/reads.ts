@@ -20,10 +20,11 @@ export async function readMarket(core: MarketCoreService, method: string, params
   switch (method) {
     case 'get_bars':
       return core.getBars(GetBarsRequestSchema.parse(params));
+    case 'get_mark_price':
     case 'get_order_book':
     case 'get_recent_trades': {
       const req = LiveMarketRequestSchema.parse(params);
-      const key = method === 'get_order_book' ? 'getOrderBook' : 'getRecentTrades';
+      const key = method === 'get_mark_price' ? 'getMarkPrice' : method === 'get_order_book' ? 'getOrderBook' : 'getRecentTrades';
       if (!core[key]) {
         throw new JanusServiceError('NOT_IMPLEMENTED_YET', 'Live market data is unavailable', 501);
       }

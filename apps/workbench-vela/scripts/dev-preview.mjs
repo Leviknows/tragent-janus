@@ -29,7 +29,7 @@ const bridge = await createLoopbackBridge({
   allowedOrigins: [`http://127.0.0.1:${vitePort}`, `http://localhost:${vitePort}`],
 });
 
-const previewUrl = `http://127.0.0.1:${vitePort}/?bridgeUrl=${encodeURIComponent(bridge.wsUrl)}&token=${encodeURIComponent(bridge.token)}`;
+const previewUrl = `http://127.0.0.1:${vitePort}/?preview=1&bridgeUrl=${encodeURIComponent(bridge.wsUrl)}&token=${encodeURIComponent(bridge.token)}`;
 console.log(`PREVIEW_URL=${previewUrl}`);
 console.log(`WORKBENCH_URL=http://127.0.0.1:${vitePort}/`);
 console.log(`BRIDGE_WS=${bridge.wsUrl}`);

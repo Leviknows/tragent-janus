@@ -1,3 +1,4 @@
+import type { ChartQuestion, ChartReply } from './chartQuestion.js';
 import { z } from 'zod';
 import {
   BarSchema,
@@ -142,6 +143,8 @@ export const BridgeCommandNameSchema = z.enum([
   'set_marks',
   'get_viewport_snapshot',
   'capture_chart',
+  'get_chart_question',
+  'reply_to_chart_question',
 ]);
 export type BridgeCommandName = z.infer<typeof BridgeCommandNameSchema>;
 
@@ -175,6 +178,8 @@ export type BridgeCommandResult = z.infer<typeof BridgeCommandResultSchema>;
 
 export interface WorkbenchController {
   isConnected(): boolean;
+  getChartQuestion(): Promise<{ question: ChartQuestion | null }>;
+  replyToChartQuestion(reply: ChartReply): Promise<{ questionId: string; delivered: true }>;
   getViewportSnapshot(req: GetViewportSnapshotRequest): Promise<ViewportSnapshotResponse>;
   captureChart(req: CaptureChartRequest): Promise<CaptureChartResponse>;
   setMarket(req: SetMarketRequest): Promise<SetMarketResponse>;

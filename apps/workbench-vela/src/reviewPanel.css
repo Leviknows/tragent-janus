@@ -1,0 +1,34 @@
+#ai-panel .jr-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--janus-edge);
+}
+#ai-panel .jr-panel [hidden], #ai-panel .jr-log:empty { display: none; }
+.jr-row, .jr-reference { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.jr-row h2 { margin-right: auto !important; }
+#ai-panel .jr-panel button { font-size: 12px; padding: 0 8px; height: 28px; border-radius: 7px; }
+#ai-panel .jr-panel button:disabled { opacity: .55; cursor: default; }
+#ai-panel .jr-primary {
+  flex: 1;
+  color: var(--janus-accent);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  border-color: color-mix(in srgb, currentColor 24%, transparent);
+}
+.jr-panel textarea {
+  resize: vertical; box-sizing: border-box; width: 100%; min-height: 76px; max-height: 14rem;
+  font: inherit; font-size: 13px; color: inherit; padding: 9px 10px;
+  background: var(--janus-tint); border: 1px solid var(--janus-edge); border-radius: 9px;
+}
+.jr-panel textarea::placeholder, .jr-panel small, .jr-hint { color: var(--janus-muted); }
+.jr-hint { margin: 0; line-height: 1.6; }
+.jr-panel img { width: 100%; border-radius: 6px; }
+.jr-reference span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jr-panel summary, .jr-reference, .jr-question { color: var(--janus-accent); }
+.jr-panel summary { cursor: pointer; }
+.jr-panel pre, .jr-log, .jr-status { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 36vh; overflow: auto; }
+.jr-status, .jr-log article { background: var(--janus-tint); padding: 10px; border-radius: 8px; }
+.jr-log article + article { margin-top: 8px; }
+.jr-question { margin: 6px 0; }

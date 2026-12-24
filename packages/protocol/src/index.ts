@@ -8,3 +8,4 @@ export * from './replay.js';
 export * from './adapter.js';
 export * from './service.js';
 export * from './workbench.js';
+export * from './chartQuestion.js';

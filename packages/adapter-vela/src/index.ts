@@ -14,8 +14,9 @@ export type {
 export type { ScriptingEngine, ThemeInput, UiTheme, Vela } from '@luxalgo/vela';
 export { Dialog, registerIcon, iconEl, disposeWithin, type DialogOptions } from '@luxalgo/vela/ui';
 export {
-  registerWidgetAction, registerSidePanel, msg,
+  registerDrawingAction, registerWidgetAction, registerSidePanel, msg,
   type SidebarComposition, type SidePanelDescriptor, type WidgetActionDescriptor, type WidgetContext,
 } from '@luxalgo/vela/plugin';
 export type { TopbarComposition } from '@luxalgo/vela/widget';
 export type { VelaWorkspace } from '@luxalgo/vela/workspace';
+export { defaultToolbar } from '@luxalgo/vela';

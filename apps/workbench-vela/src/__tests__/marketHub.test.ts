@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   parseMarketId, TIMEFRAME_MS, type Bar, type MarketQuote, type SymbolCatalogEntry,
 } from '@tragent-janus/protocol';
-import { amplitude, breadth, closedPrices, correlation, dailySeries, marketRows } from '../marketHubModel';
+import type { BridgeClient } from '../bridgeClient';
+import { createHubFeed, type MarketMode } from '../hubFeed';
+import { localFixture } from '../localFixture';
+import {
+  amplitude, breadth, closedPrices, columnIds, correlation, dailySeries, equalWeightFiveDays, marketRows, moveBucket,
+  periodDays, ranks, readColumns, researchMetrics, turnover,
+} from '../marketHubModel';
 
 const ids = ['BINANCE:BTCUSDT', 'BINANCE_PERP:BTCUSDT', 'OKX:BTC-USDT', 'OKX_PERP:BTC-USDT-SWAP', 'OKX:ETH-USDT'];
 const catalog: SymbolCatalogEntry[] = ids.map(marketId => ({
@@ -76,5 +82,83 @@ describe('aligned UTC comparison', () => {
     expect(result.value).toBeCloseTo(-1);
     expect(correlation([1, 2], [2, 4]).value).toBeNull();
     expect(correlation([1, 1, 1], [2, 4, 6]).value).toBeNull();
+  });
+});
+
+describe('research metrics', () => {
+  it('weights only comparable USDT turnover, without interpreting swap contracts as base assets', () => {
+    const withVolume = (i: number) => ({ ...quotes.get(ids[i]!)!, volume: 10 });
+    expect(turnover(withVolume(0))).toBeCloseTo(1014);
+    expect(turnover(withVolume(1))).toBeCloseTo(992);
+    expect(turnover(withVolume(2))).toBeCloseTo(1000);
+    expect(turnover(withVolume(3))).toBeUndefined();
+    expect(turnover({ ...withVolume(0), market: parseMarketId('BINANCE:ETHBTC') })).toBeUndefined();
+    expect(turnover(quotes.get(ids[0]!))).toBeUndefined();
+    expect([null, -1, 0, 1].map(move => moveBucket(move ?? undefined))).toEqual(['暂无报价', '下跌', '平盘', '上涨']);
+  });
+
+  it('keeps a valid column order, removes duplicates and rejects arbitrary keys', () => {
+    expect(readColumns(['year', 2, 'constructor', 'spark', 'year', 'ratio'])).toEqual(['year', 'spark', 'ratio']);
+    expect(readColumns([])).toEqual(columnIds);
+    expect(readColumns('ratio')).toEqual(columnIds);
+  });
+
+  it('aligns calendar windows across leap days and last day of year', () => {
+    expect(periodDays(Date.UTC(2024, 1, 29), 'year')).toBe(366);
+    expect(periodDays(Date.UTC(2024, 7, 31), 'half')).toBe(184);
+    expect(periodDays(Date.UTC(2024, 11, 31), 'ytd')).toBe(366);
+    expect(periodDays(Date.UTC(2025, 0, 1), 'ytd')).toBe(1);
+  });
+
+  it('does not include the latest volume in its baseline or an unfinished candle in any metric', () => {
+    const bars = Array.from({ length: 370 }, (_, i) => bar(i, 100));
+    bars[355]!.high = 125;
+    bars[369]!.volume = 180;
+    const data = researchMetrics([...bars, bar(370, 700, false)], 369 * day);
+    expect(data.ratio).toBeCloseTo(1.8);
+    expect(data.highGap).toBeCloseTo(-20);
+    expect(data.drawdown).toBe(0);
+    expect(data.spark).toHaveLength(31);
+    expect(data.year).toBe(0);
+    const missing = researchMetrics(bars.filter((_, i) => i !== 355), 369 * day);
+    expect(missing.ratio).toBeNull();
+    expect(missing.highGap).toBeNull();
+    expect(missing.spark).toEqual([]);
+    expect(missing.drawdown).toBeNull();
+    const stale = researchMetrics(bars, 370 * day);
+    expect(stale.ratio).toBeNull();
+    expect(stale.year).toBeNull();
+  });
+
+  it('compounds equal-weight daily moves only for complete paths', () => {
+    const basket = equalWeightFiveDays([[.1, .2, 0, 0, 0], [.3, 0, 0, 0, 0], [1, 1, 1, 1, null]]);
+    expect(basket.count).toBe(2);
+    expect(basket.gain).toBeCloseTo(32);
+    expect(equalWeightFiveDays([[1]])).toEqual({ count: 0, gain: null });
+  });
+
+  it('ranks ties together, without treating ties or dates with incomplete quotes as wins', () => {
+    const result = ranks([{ gains: [0, 5, 3, 4, 3] }, { gains: [0, 4, 3, null, 3] }]);
+    expect(result).toEqual([{ rank: 1, leads: 1, samples: 3 }, { rank: 1, leads: 0, samples: 3 }]);
+    expect(ranks([{ gains: [0, 1] }, { gains: [0, null] }])[0]?.rank).toBeNull();
+  });
+
+  it('expands a preview on demand and shares the long history, including after a replay reset', async () => {
+    const market = catalog[0]!.market;
+    const rpc = vi.fn().mockResolvedValue(await localFixture(market, '1d', 370));
+    let mode: MarketMode = 'live';
+    const feed = createHubFeed({ rpc } as unknown as BridgeClient, () => mode);
+    await feed.getDailyBars(market);
+    const first = feed.getDailyBars(market, true);
+    const second = feed.getDailyBars(market, true);
+    await feed.getDailyBars(market);
+    expect(await first).toBe(await second);
+    expect(rpc.mock.calls.map(call => call[1].limit)).toEqual([100, 370]);
+    const late = feed.getDailyBars(market, true);
+    feed.reset();
+    mode = 'replay';
+    expect(await late).toEqual([]);
+    expect(await feed.getDailyBars(market, true)).toEqual([]);
+    expect(rpc).toHaveBeenCalledTimes(2);
   });
 });

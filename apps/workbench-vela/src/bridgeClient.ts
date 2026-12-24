@@ -19,7 +19,7 @@ export function bridgeEndpoint(bridgeUrl: string, token: string): string {
 
 type Handler = (command: BridgeServerCommand) => unknown | Promise<unknown>;
 type Method = 'workbench_register' | 'get_bars' | 'get_indicators' | 'inspect_as_of'
-  | 'get_recent_trades' | 'get_order_book' | 'get_market_analysis' | 'search_symbols' | 'subscribe_bars' | 'unsubscribe_bars'
+  | 'get_mark_price' | 'get_recent_trades' | 'get_order_book' | 'get_market_analysis' | 'search_symbols' | 'subscribe_bars' | 'unsubscribe_bars'
   | 'subscribe_quotes' | 'unsubscribe_quotes';
 type Pending = {
   resolve: (result: unknown) => void;
@@ -62,7 +62,7 @@ export class BridgeClient {
         try {
           await this.rpc('workbench_register', {
             clientId: this.clientId,
-            capabilities: ['snapshot', 'drawings', 'replay', 'capture_chart', 'marks'],
+            capabilities: ['snapshot', 'drawings', 'replay', 'capture_chart', 'marks', 'chart_questions'],
           });
           if (socket !== this.socket) throw disconnected();
           this.ready = true;

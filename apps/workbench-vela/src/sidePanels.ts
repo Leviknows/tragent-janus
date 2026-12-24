@@ -5,9 +5,11 @@ import {
   formatMarketId, type DrawingIR, type GetMarketAnalysisResponse, type MarketQuote, type MarketRef,
   type SymbolCatalogEntry,
 } from '@tragent-janus/protocol';
+import { createDrawingPicker } from './drawingPicker';
 
 export interface SidePanelsDeps {
   aiPanelElement: HTMLElement;
+  onAsk(id: string): void;
   onSelectMarket: (market: MarketRef) => void;
   getFavorites: () => Set<string>;
   onFavoritesChange: (favorites: Set<string>) => void;
@@ -393,7 +395,7 @@ function drawingButton(label: string, paths: readonly string[]) {
   return action;
 }
 
-function drawingRow(adapter: VelaAdapter, drawing: DrawingIR) {
+function drawingRow(adapter: VelaAdapter, drawing: DrawingIR, ask: SidePanelsDeps['onAsk']) {
   const { id, meta, kind } = drawing;
   const row = el('li', 'drawing-row');
   const main = el('div', 'drawing-main');
@@ -413,7 +415,13 @@ function drawingRow(adapter: VelaAdapter, drawing: DrawingIR) {
   toggle.onclick = () => { adapter.updateDrawing(id, { meta: { private: !meta.private } }); };
   const remove = drawingButton('删除绘图', ['M5 6h10', 'M8 6V4h4v2', 'M7 6v10h6V6']);
   remove.onclick = () => { adapter.removeDrawing(id); };
-  row.append(main, toggle, remove);
+  row.append(main);
+  if (!meta.private && drawing.visible) {
+    const action = drawingButton('引用画线询问 AI', ['M3 4h14v10H9l-4 3v-3H3z', 'M7 9h6']);
+    action.onclick = () => ask(id);
+    row.append(action);
+  }
+  row.append(toggle, remove);
   return row;
 }
 
@@ -458,9 +466,11 @@ function createDrawings(deps: SidePanelsDeps) {
   list.id = 'drawing-list';
   const empty = el('p', 'muted-note', '暂无绘图，可使用左侧画线工具或 MCP 工具添加。');
   empty.id = 'drawing-empty';
-  root.append(head, privacy, actions, warning, list, empty);
+  const picker = createDrawingPicker();
+  root.append(head, picker.root, privacy, actions, warning, list, empty);
 
   function renderDrawings(adapter: VelaAdapter) {
+    picker.bind(adapter);
     const drawings = adapter.getDrawings();
     const count = drawings.filter(d => d.meta.private).length;
     publicCount.textContent = String(drawings.length - count);
@@ -470,10 +480,10 @@ function createDrawings(deps: SidePanelsDeps) {
     const isPrivate = adapter.getDefaultOwnerPrivate();
     privacy.setAttribute('aria-pressed', String(isPrivate));
     privacy.classList.toggle('is-active', isPrivate);
-    list.replaceChildren(...drawings.map(drawing => drawingRow(adapter, drawing)));
+    list.replaceChildren(...drawings.map(drawing => drawingRow(adapter, drawing, deps.onAsk)));
     empty.hidden = drawings.length > 0;
   }
-  return { root, renderDrawings };
+  return { root, renderDrawings, dispose: picker.dispose };
 }
 
 export function createSidePanels(deps: SidePanelsDeps): SidePanelsHandle {
@@ -496,12 +506,13 @@ export function createSidePanels(deps: SidePanelsDeps): SidePanelsHandle {
         element: elements.analysis, minWidth: 240, maxWidth: 440 },
       { id: 'janus.drawings', label: '画线归属与隔离', icon: 'janus-drawings', order: 30,
         element: elements.drawings, minWidth: 240, maxWidth: 440, onShow: () => drawings.renderDrawings(adapter) },
-      { id: 'janus.ai', label: 'AI / 工作台状态', icon: 'janus-ai', order: 40,
+      { id: 'janus.ai', label: 'AI 问答 / 工作台状态', icon: 'janus-ai', order: 40,
         element: elements.ai, minWidth: 250, maxWidth: 460 },
     ];
     const unmount = panels.map(spec => adapter.mountSidePanel({ ...spec, width: 300, resizable: true }));
     ai.hidden = false;
     return () => {
+      drawings.dispose();
       for (const dispose of unmount.splice(0).reverse()) dispose();
     };
   }

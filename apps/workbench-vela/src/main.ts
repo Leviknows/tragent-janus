@@ -1,6 +1,8 @@
 import './styles.css';
+import { createReviewPanel } from './reviewPanel';
+import { createPineEditor } from './pineEditor';
 import {
-  VelaAdapter, VELA_LAYOUTS, VELA_THEME_PRESETS, checkCanonicalSeries, registerIcon, registerWidgetAction,
+  VelaAdapter, velaLayoutLabel, registerDrawingAction, VELA_LAYOUTS, VELA_THEME_PRESETS, checkCanonicalSeries, registerIcon, registerWidgetAction,
   type Vela, type VelaGridLayout, type VelaGridSync, type VelaThemePreset,
 } from '@tragent-janus/adapter-vela';
 import {
@@ -71,6 +73,8 @@ let flow: ReturnType<typeof createTradeFlow> | undefined;
 let tpo: ReturnType<typeof createTpo> | undefined;
 let orderBook: ReturnType<typeof createOrderBook> | undefined;
 let unregisterActions: (() => void)[] = [];
+let review: ReturnType<typeof createReviewPanel> | undefined;
+let pine: ReturnType<typeof createPineEditor> | undefined;
 let playback: ReturnType<typeof createReplayControls> | undefined;
 let alerts: ReturnType<typeof createAlerts> | undefined;
 let spaces: ReturnType<typeof createWorkspaces> | undefined;
@@ -91,7 +95,14 @@ function savedPreset(): VelaThemePreset {
   } catch { return 'dark'; }
 }
 
-const bridge: BridgeClient = new BridgeClient(command => handleCommand(command), disconnected);
+const bridge: BridgeClient = new BridgeClient(command => {
+  if (command.command === 'get_chart_question') return review?.read() ?? { question: null };
+  if (command.command === 'reply_to_chart_question') {
+    if (!review) throw new JanusServiceError('NOT_FOUND', 'No chart question', 404);
+    return review.reply(command.payload);
+  }
+  return handleCommand(command);
+}, disconnected);
 const adapter: VelaAdapter = new VelaAdapter({
   theme: savedPreset(),
   symbols: CURATED_OFFLINE_SYMBOLS,
@@ -157,6 +168,7 @@ function matches(req: CanonicalIndicatorRequest, study: CanonicalIndicatorReques
 }
 
 function persist() {
+  review?.refresh();
   if (activeKey) {
     try { localStorage.setItem(activeKey, adapter.exportDrawingStore()); }
     catch { notify('无法保存本地绘图，请导出 JSON 备份'); }
@@ -229,7 +241,7 @@ function menuItem(text: string, select: () => unknown, checked?: boolean, radio 
 
 function layoutMenu() {
   for (const layout of VELA_LAYOUTS) {
-    menuItem(layout, () => adapter.setGridLayout(layout), adapter.getGridLayout() === layout, true);
+    menuItem(velaLayoutLabel(layout), () => adapter.setGridLayout(layout), adapter.getGridLayout() === layout, true);
   }
   menu.append(document.createElement('hr'));
   const sync = adapter.getGridSync();
@@ -324,11 +336,43 @@ function isEditable(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
 }
 
+function askDrawing(id: string) {
+  openAiPanel();
+  review?.ask(id);
+}
+
 function installActions() {
+  registerIcon('janus-code', new XMLSerializer().serializeToString(icon([
+    'M6 5 1 10 6 15M14 5 19 10 14 15M12 3 8 17',
+  ])));
   registerIcon('janus-hub', new XMLSerializer().serializeToString(icon([
     'M2 3h7v8H2zM12 3h6v4h-6zM12 10h6v7h-6zM2 14h7v3H2z',
   ])));
   return [
+    registerDrawingAction({
+      id: 'janus.ask-line', icon: 'janus-ai', label: '问 AI',
+      surfaces: ['toolbar', 'menu', 'settings'],
+      run: ({ chart }, drawing) => {
+        const id = chart === adapter.getChart() && adapter.primaryDrawingId(drawing.id);
+        if (!id) return notify('请在主图选择一条公开画线');
+        askDrawing(id);
+      },
+    }),
+    registerDrawingAction({
+      id: 'janus.alert-line', icon: 'bell', label: '根据画线创建提醒',
+      surfaces: ['toolbar', 'menu', 'settings'],
+      when: d => ['hline', 'hray', 'trendline', 'extendedline', 'ray'].includes(d.type),
+      run: ({ chart }, drawing) => {
+        const id = chart === adapter.getChart() && adapter.primaryDrawingId(drawing.id);
+        if (!id || !alerts || getMode() !== 'live') return notify('请在已连接的实时主图选择画线');
+        adapter.openExternalPanel('janus.alerts', true);
+        alerts.fromLine(id);
+      },
+    }),
+    registerWidgetAction({
+      id: 'janus.pine', target: 'topbar', label: 'Pine 编辑器', icon: 'janus-code', align: 'right',
+      mobile: 'menu', run: () => pine?.toggle(),
+    }),
     registerWidgetAction({
       id: 'janus.hub', target: 'topbar', label: '行情 Hub', icon: 'janus-hub', align: 'left',
       mobile: 'bar', run: () => hub?.open(),
@@ -360,6 +404,7 @@ function installToolbarControls(chart: Vela) {
   wiredRoots.add(root);
   root.addEventListener('click', event => {
     if (!(event.target instanceof Element) || !event.target.closest('.vela-widget-symbol, .vela-mb-symbol')) return;
+    if (adapter.getWorkspace().chart !== adapter.getChart() && getMode() === 'live') return;
     event.preventDefault();
     event.stopImmediatePropagation();
     symbolDialog?.open();
@@ -440,6 +485,8 @@ function refreshMarket() {
 }
 
 function refresh() {
+  review?.refresh();
+  pine?.refresh();
   const connected = bridge.isConnected();
   const status = connecting ? '连接中' : connected ? '已连接' : '未连接';
   action('janus.bridge').textContent = connected ? '本机桥' : connecting ? '连接中' : '离线';
@@ -627,6 +674,10 @@ function apply(snapshot: BarSnapshot, series: IndicatorSeries[], demo: boolean, 
   }
   if (changed) activeKey = '';
   const sourceChanged = offline !== demo;
+  if (changed || sourceChanged || snapshot.meta.asOfMs !== adapter.getCurrentSnapshot()?.meta.asOfMs) {
+    review?.reset();
+    pine?.reset();
+  }
   offline = demo;
   updatingStudies = true;
   try {
@@ -746,6 +797,9 @@ async function stepReplay(delta: number) {
 }
 
 function disconnected() {
+  review?.reset();
+  pine?.reset();
+  adapter.clearComparisons();
   playback?.pause();
   revision++;
   stopLiveSubscription();
@@ -785,7 +839,7 @@ async function connect() {
   }
 }
 
-async function restoreWorkspace(preset: WorkspacePreset) {
+async function restoreWorkspace(preset: WorkspacePreset, studiesOnly = false) {
   const meta = await loadMarket({
     ...currentMarket(), market: preset.market, timeframe: preset.timeframe, indicators: preset.indicators,
     asOfMs: adapter.getReplayState().asOfMs,
@@ -800,15 +854,17 @@ async function restoreWorkspace(preset: WorkspacePreset) {
   const allowed = new Set(available.filter(item => item.supported && !item.type.startsWith('janus.')).map(item => item.type));
   updatingStudies = true;
   try {
-    for (const h of chart.indicators()) if (h.nativeType && !h.nativeType.startsWith('janus.')) h.remove();
+    for (const h of chart.indicators()) if (h.nativeType && !h.nativeType.startsWith('janus.') && !(studiesOnly && h.nativeType === 'compare')) h.remove();
     for (const { type, inputs, visible } of preset.natives) {
       if (!allowed.has(type)) continue;
       const handle = chart.addNativeIndicator(type, { inputs });
       if (visible === false) handle.setVisible(false);
     }
-    adapter.setGridLayout(preset.layout);
-    adapter.setGridSync(preset.sync);
-    setThemePreset(preset.theme);
+    if (!studiesOnly) {
+      adapter.setGridLayout(preset.layout);
+      adapter.restoreGridCells(preset.grid, allowed, preset.sync);
+      setThemePreset(preset.theme);
+    }
   } finally { updatingStudies = false; }
   indicatorDialog?.sync();
   refresh();
@@ -847,6 +903,8 @@ function wireControls() {
     const mode = renderer.value === 'webgl' ? 'webgl' : 'canvas';
     renderer.disabled = true;
     try {
+      pine?.reset();
+      review?.reset();
       const actual = await adapter.setRendererMode(mode);
       if (actual !== mode) notify('WebGL 2 不可用，已切换到 Canvas 2D');
     } finally {
@@ -903,6 +961,7 @@ async function start() {
   const url = new URL(window.location.href);
   const endpoint = url.searchParams.get('bridgeUrl');
   const token = url.searchParams.get('token');
+  const previewEndpoint = url.searchParams.get('preview') === '1' ? endpoint : null;
   if (token !== null) {
     url.searchParams.delete('token');
     history.replaceState(history.state, '', url);
@@ -924,7 +983,7 @@ async function start() {
   const getHost = () => adapter.getWorkspace().root;
   const getFavorites = () => symbolFavorites;
   sidePanels = createSidePanels({
-    aiPanelElement: el('ai-panel'),
+    aiPanelElement: el('ai-panel'), onAsk: askDrawing,
     onSelectMarket: selectMarket,
     getFavorites, onFavoritesChange: updateFavorites,
     onToggleDefaultPrivate: setDefaultPrivate,
@@ -936,6 +995,15 @@ async function start() {
   el('ai-panel').hidden = false;
   const getMarket = () => currentMarket().market;
   const unregisterBase = sidePanels.mountAll(adapter);
+  pine = createPineEditor(adapter, notify, () => getMode() === 'live');
+  review = createReviewPanel({
+    adapter, host: el('ai-panel'), notify,
+    connection: () => {
+      if (offline || !bridge.isConnected()) return 'offline';
+      return field('bridge-url').value.trim() === previewEndpoint ? 'preview' : 'paired';
+    },
+    share: () => pine?.share(), stageDraft: source => pine?.stageDraft(source), openEditor: () => pine?.open(),
+  });
   hub = createMarketHub({
     getHost, getCatalog: () => catalog, getFavorites, onFavoritesChange: updateFavorites,
     getActiveId: () => formatMarketId(getMarket()), onSelect: selectMarket,
@@ -947,7 +1015,7 @@ async function start() {
   flow = createTradeFlow({ bridge, getMarket, getMode, notify });
   orderBook = createOrderBook({ bridge, getMarket, getMode, notify });
   alerts = createAlerts({
-    getMarket, getMode, getQuotes: () => quotesMap, select: selectMarket, notify,
+    adapter, bridge, getMarket, getMode, getQuotes: () => quotesMap, select: selectMarket, notify,
     onChange: () => queueMicrotask(syncAlerts),
   });
   spaces = createWorkspaces({ adapter, getIndicators: () => selected, restore: restoreWorkspace, notify });
@@ -1021,6 +1089,9 @@ window.addEventListener('pagehide', event => {
   flow?.destroy();
   tpo?.destroy();
   alerts?.destroy();
+  spaces?.destroy();
+  pine?.destroy();
+  review?.reset();
   unregisterIndicatorsOverride?.();
 });
 

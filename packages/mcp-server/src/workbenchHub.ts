@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  ChartQuestionResultSchema, ChartReplySchema, ChartReplyAckSchema,
   BridgeCommandResultSchema,
   CanonicalIndicatorRequestSchema,
   CaptureChartRequestSchema,
@@ -104,6 +105,14 @@ export function createWorkbenchHub({
   function connectedClient() {
     if (!client) throw workbenchDisconnected();
     return client;
+  }
+
+  function collaborationClient() {
+    const target = connectedClient();
+    if (!target.capabilities.includes('chart_questions')) {
+      throw new JanusServiceError('NOT_IMPLEMENTED_YET', 'This workbench does not support chart questions', 501);
+    }
+    return target;
   }
 
   function disconnect() {
@@ -228,6 +237,17 @@ export function createWorkbenchHub({
     },
 
     getViewportSnapshot,
+
+    async getChartQuestion() {
+      return ChartQuestionResultSchema.parse(await dispatch(collaborationClient(), 'get_chart_question', {}));
+    },
+
+    async replyToChartQuestion(input) {
+      const req = ChartReplySchema.parse(input);
+      const result = ChartReplyAckSchema.parse(await dispatch(collaborationClient(), 'reply_to_chart_question', req));
+      if (req.questionId !== result.questionId) throw new JanusServiceError('UPSTREAM_ERROR', 'Mismatched question ID', 502);
+      return result;
+    },
 
     async captureChart(input) {
       const target = connectedClient();

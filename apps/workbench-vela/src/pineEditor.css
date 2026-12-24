@@ -1,0 +1,86 @@
+body:has(.janus-pine:not([hidden])) {
+  --pine-panel: clamp(220px, 34dvh, 450px);
+}
+body:has(.janus-pine:not([hidden])) #chart-host { height: calc(100dvh - var(--pine-panel)); }
+
+.janus-pine:not([hidden]) {
+  box-sizing: border-box;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) clamp(230px, 25vw, 420px);
+  height: var(--pine-panel);
+  color: var(--janus-ink);
+  background: var(--janus-graphite);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  border-top: 1px solid var(--janus-edge);
+}
+.janus-pine header {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  background: var(--janus-surface);
+  border-bottom: 1px solid var(--janus-edge);
+}
+.janus-pine header strong { margin-inline: 4px 8px; }
+.janus-pine header span { margin-inline-end: auto; width: 10px; color: var(--janus-warn); }
+.janus-pine :is(input, button, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  height: 29px;
+  padding: 0 9px;
+  font: inherit;
+  border: 1px solid var(--janus-edge);
+  border-radius: 6px;
+  background: var(--janus-tint);
+  color: inherit;
+}
+.janus-pine select { width: 180px; }
+.janus-pine input { width: 200px; }
+.janus-pine :is(select, button):enabled { cursor: pointer; }
+.janus-pine button { flex: none; white-space: nowrap; }
+.janus-pine button:disabled { opacity: .5; }
+.janus-pine :is(select, input, button):focus-visible { outline: 2px solid var(--janus-accent); }
+.janus-pine button:enabled:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.janus-pine .pine-run {
+  color: var(--janus-accent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+.janus-pine .pine-close { font-size: 18px; border-color: transparent; background: none; }
+.janus-pine .pine-result {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-left: 1px solid var(--janus-edge);
+  padding: 10px 14px;
+  font-variant-numeric: tabular-nums;
+}
+.janus-pine p { margin: 0 0 8px; }
+.janus-pine small { font-size: 12px; color: var(--janus-muted); }
+.janus-pine .pine-result > div:first-child { color: var(--janus-live); }
+.janus-pine .pine-result svg { display: block; margin: 4px 0 8px; color: var(--janus-accent); }
+.janus-pine .pine-error { color: var(--janus-loss); }
+.janus-pine .pine-source { min-height: 0; overflow: hidden; }
+.janus-pine .cm-editor { height: 100%; outline: none; }
+.janus-pine .cm-scroller { overflow: auto; font: 13px/1.6 "SFMono-Regular", Consolas, monospace; }
+.janus-pine .cm-content { caret-color: var(--janus-accent); }
+.janus-pine .cm-gutters { color: var(--janus-muted); background: var(--janus-graphite); border-color: var(--janus-edge); }
+.janus-pine .cm-activeLine { background: var(--janus-tint); }
+@media (max-width: 670px) {
+  body:has(.janus-pine:not([hidden])) { --pine-panel: min(58dvh, 420px); }
+  .janus-pine:not([hidden]) { grid-template: auto minmax(0, 1fr) minmax(50px, 28%) / minmax(0, 1fr); }
+  .janus-pine .pine-result { border-left: 0; border-top: 1px solid var(--janus-edge); }
+  .janus-pine header {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    padding: 6px;
+  }
+  .janus-pine header strong { display: none; }
+  .janus-pine header :is(input, select) { width: 100%; }
+  .janus-pine header input { grid-column: 2 / 4; }
+  .janus-pine header span { grid-column: 4; grid-row: 1; }
+  .janus-pine header .pine-close { grid-column: 4; grid-row: 1; justify-self: end; }
+  .janus-pine header button:not(.pine-close) { grid-row: 2; }
+  .janus-pine :is(input, button, select) { height: 32px; }
+}

@@ -14,7 +14,7 @@ Binance / OKX Public REST & WS
    - 5 headless structure/SMC analyzers (`candle_patterns`, `fair_value_gaps`, `order_blocks`, `divergences`, `session_volume_profiles`)
    - immutable SHA-256 `snapshotVersion`
             │
-            ├──► packages/mcp-server (stdio MCP, 14 tools) ──► AI Agents
+            ├──► packages/mcp-server (stdio MCP, 16 tools) ──► AI Agents
             │
             └──► 127.0.0.1 Loopback WS/HTTP Bridge (Host/Origin + Token + stream relay)
                         │
@@ -48,7 +48,7 @@ When `replay_to(as_of_ms)` is active:
 
 - **`canonical`**: Computed exclusively in `market-core` and versioned with `snapshotVersion`. Chart adapters render these sequences verbatim via plugin overlays/panes so visual plots and MCP reads cannot drift (Wilder vs. EMA smoothing, population vs. sample stddev, UTC VWAP anchors).
 - **`client_visual`**: Engine-native convenience studies (e.g., TradeCanvas built-in SMC or oscillators, or Vela built-in studies). Clearly tagged as `source: 'client_visual'` and never treated as authoritative MCP readback. In `adapter-vela`, canonical series are rendered via `registerNativeIndicator` using a slot-keyed controller map (`maxAbsDiff = 0`, in-place tick updates, and automatic re-bind across `setMarket` restarts).
-- **Optional Scripting Boundary**: `adapter-vela` exposes only an optional `registerScriptingEngine(engine: ScriptingEngine)` pass-through interface. AGPL-3.0 `@luxalgo/vela-pinets` / `pinets` is **never** a required or bundled dependency.
+- **Optional Scripting Boundary**: `adapter-vela` exposes `registerScriptingEngine(language, factory)`. The [Vela editor](./docs/pine.md) registers an optional worker directly on the primary chart on manual run. The separate `extensions/pine` npm project owns the add-on dependencies. The default pnpm dependency graph and production bundle exclude them. Replay, market changes and disconnection tear down the worker. Script outputs are client-visual and simulations cannot send orders.
 
 ## 4. Zero Trading Execution Boundary
 
@@ -85,13 +85,17 @@ In `adapter-vela`:
 - Multi-chart drawing mirroring copies only public drawings to secondary cells; private owner sketches remain strictly isolated from secondary cells, MCP reads, and `capture_chart`.
 - Treats drawing text, overlay labels, and mark titles as `untrustedText` (rendered with text nodes / escaping, never `innerHTML`).
 
+## Vela chart questions
+
+The MCP server checks the paired page's `chart_questions` capability before dispatch. The [review panel](./docs/vela-collaboration.md) owns one in-memory question. Only explicit publication exposes the question to `get_chart_question`. The page freezes the displayed snapshot and revalidates the original drawing references for every read and reply. A matching `reply_to_chart_question` consumes the question once. Draft code arrives as text. MCP cannot run it.
+
 ## Vela market tools
 
 The Vela workbench uses the installed Vela UI kit and workspace extension points. All exchange traffic stays in Node. The browser uses the authenticated loopback bridge and existing CSP. The market tools add no MCP tools or trading actions.
 
 - Demo candles are loaded explicitly as inline snapshots. The chart provider returns no history or secondary market data while disconnected, so simulated rows never populate its live cache. A failed market switch keeps the local replay cutoff even if the retained snapshot was originally live.
-- `market-core` validates fixed-host public depth and recent trade responses. The bridge exposes `get_order_book` and `get_recent_trades` as live-only reads. The order book and tape panels poll while visible, reject out-of-date replies and drop data on a market change, replay or disconnect. Binance and OKX spot sizes are base quantities. OKX swap sizes are contracts.
-- `quoteFeed.ts` deduplicates catalog and alert subscriptions by venue, market type and symbol. It phases subscription starts against the default five-second poll and clears unchanged samples after a minute. An alert can keep a market subscribed after it leaves the eight recent entries. A client alert can miss a crossing between samples, during a data gap or while the browser is suspended.
+- `market-core` validates fixed-host public depth and recent trade responses. The bridge exposes `get_order_book`, `get_recent_trades` and perpetual-only `get_mark_price` as live-only reads. The order book and tape panels poll while visible, reject out-of-date replies and drop data on a market change, replay or disconnect. Binance and OKX spot sizes are base quantities. OKX swap sizes are contracts.
+- `quoteFeed.ts` deduplicates catalog and alert subscriptions by venue, market type and symbol. It phases subscription starts against the default five-second poll and clears unchanged samples after a minute. An alert can keep a market subscribed after it leaves the eight recent entries. Line alerts project the original anchors forward without tracking later edits. Midpoint and mark alerts share one in-flight lookup per source and market. A client alert can miss a crossing between samples, during a data gap or while the browser is suspended.
 - `hubFeed.ts` requests closed daily bars on demand, caches per listing and feed mode for one minute and discards delayed responses on reset. Comparison uses common UTC boundaries. Missing closes break the curve and exclude adjacent returns from correlation. Complete paths are required for drawdown.
 - TPO reads closed bars from the displayed primary snapshot, including the replay cutoff. Each period spans its high-low range. The 70% value area expands from the most visited bin. The separate trade footprint groups the latest public trade sample by exact price, deduplicating IDs within the sample and replacing the sample at each refresh.
 - Named workspaces whitelist configuration fields. Restoring one keeps the current replay cutoff and uses the adapter's public-only drawing sync. Local workspaces contain no pairing tokens, drawing documents or executable scripts.

@@ -71,6 +71,9 @@ class TestChart extends TypedEventBus<VelaEventMap> {
 }
 
 class TestCell {
+  priceStyle = 'candles';
+  setPriceStyle(style: string) { this.priceStyle = style; }
+  addCompare(symbol: string, scale = 'same') { this.chart.addNativeIndicator('compare', { inputs: { symbol, scale } }); }
   chart = new TestChart();
   host = {
     querySelectorAll: () => [
@@ -108,6 +111,11 @@ class TestWorkspace extends TypedEventBus<WorkspaceEventMap> {
   cells() { return this.grid; }
   cell(id: string) { return this.grid.find(cell => cell.id === id); }
   setActiveCell(id: string) { this.activeId = id; }
+  swapCells(a: string, b: string) {
+    const first = this.grid.indexOf(this.cell(a)!);
+    const second = this.grid.indexOf(this.cell(b)!);
+    [this.grid[first], this.grid[second]] = [this.grid[second]!, this.grid[first]!];
+  }
   setLayout(layout: string) {
     this.layout = ensureLayout(layout)!;
     for (const cell of this.grid.splice(this.layout.cells.length)) this.emit('cell:destroyed', { id: cell.id });
@@ -213,6 +221,15 @@ describe('VelaAdapter mount', () => {
     await done;
     expect(finished).toBe(true);
     await expect(adapter.mount({})).rejects.toThrow('already mounted');
+  });
+
+  it('enables crosshair sync once renderers exist and respects the saved setting on remount', async () => {
+    const { adapter, ws } = await setup({ renderer: 'webgl' });
+    expect(ws.options.sync?.crosshair).toBe(false);
+    expect(adapter.getGridSync().crosshair).toBe(true);
+    adapter.setGridSync({ crosshair: false });
+    await adapter.setRendererMode('canvas');
+    expect(adapter.getGridSync().crosshair).toBe(false);
   });
 
   it('passes an explicit disabled sidebar and supplies local icons on every provider', async () => {
@@ -518,6 +535,78 @@ describe('VelaAdapter grid', () => {
     ws.setLayout('2h');
     expect(adapter.getGridLayout()).toBe('1x2');
     await adapter.whenReady();
+  });
+
+  it('registers named asymmetric layouts without changing ownership of the primary', async () => {
+    const { adapter, ws, chart } = await setup();
+    for (const id of ['left-2', 'left-3', 'right-2', 'top-2', 'top-3', 'bottom-2'] as const) {
+      adapter.setGridLayout(id);
+      expect(adapter.getGridLayout()).toBe(id);
+      const areas = ws.layout.areas!.join(' ').split(' ');
+      expect(areas.filter(x => x === 'a')).toHaveLength(Number(id.at(-1)));
+      expect(new Set(areas)).toEqual(new Set(ws.layout.cells.map(c => c.area)));
+      expect(ws.cells()).toHaveLength(Number(id.at(-1)) + 1);
+      expect(adapter.getChart()).toBe(chart);
+    }
+  });
+
+  it('unmounts live comparisons across cells and blocks picker, undo and late callbacks in replay', async () => {
+    const feedBridge = { getBars: vi.fn().mockResolvedValue([]) };
+    const { adapter, ws, chart } = await setup({ feedBridge });
+    expect(ws.options.topbar).toMatchObject({ left: expect.arrayContaining(['compare']) });
+    adapter.setGridLayout('1x2');
+    const secondary = ws.cell('c2')!;
+    const study = chart.addNativeIndicator('rsi');
+    ws.active.addCompare('BINANCE:SOLUSDT', 'new-pane');
+    secondary.addCompare('BINANCE:BTCUSDT', 'new-scale');
+    expect(adapter.gridSettings().cells.map(c => c.comparisons[0]?.scale)).toEqual(['new-pane', 'new-scale']);
+    adapter.replayTo(150);
+    ws.active.addCompare('BINANCE:SOLUSDT');
+    const late = secondary.chart.addNativeIndicator('compare');
+    secondary.chart.emit('indicator:added', { id: late.id });
+    expect(chart.indicators()).toContain(study);
+    expect(adapter.gridSettings().cells.every(c => !c.comparisons.length)).toBe(true);
+    adapter.exitReplay();
+    adapter.setGridLayout('1x1');
+    secondary.addCompare('BINANCE:SOLUSDT');
+    expect(secondary.chart.indicators()).toHaveLength(0);
+    adapter.setStreamConnectionState('disconnected');
+    ws.active.addCompare('BINANCE:SOLUSDT');
+    expect(adapter.gridSettings().cells[0]!.comparisons).toHaveLength(0);
+  });
+
+  it('round-trips slot order, focus, secondary studies and style, without copying private drawings', async () => {
+    const feedBridge = { getBars: vi.fn().mockResolvedValue([]) };
+    const { adapter, ws, chart } = await setup({ feedBridge });
+    adapter.setGridLayout('left-2');
+    const secondary = ws.cell('c2')!;
+    await secondary.chart.setMarket({ symbol: 'BINANCE:SOLUSDT', timeframe: '15' });
+    secondary.setPriceStyle('line');
+    secondary.chart.addNativeIndicator('rsi', { inputs: { period: 15 } }).setVisible(false);
+    secondary.addCompare('BINANCE:BTCUSDT');
+    ws.swapCells('c1', 'c2');
+    ws.setActiveCell('c2');
+    adapter.setDrawings([sketch('private-annotation', 50, true)]);
+    const grid = adapter.gridSettings();
+    expect(grid.primary).toBe(1);
+    expect(grid.active).toBe(0);
+    expect(JSON.stringify(grid)).not.toContain('private-annotation');
+    ws.swapCells('c1', 'c2');
+    ws.setActiveCell('c1');
+    await secondary.chart.setMarket({ symbol: 'BINANCE:ETHUSDT', timeframe: '60' });
+    secondary.setPriceStyle('bars');
+    adapter.restoreGridCells(grid, new Set(['rsi']), adapter.getGridSync());
+    await adapter.whenReady();
+    expect(adapter.getChart()).toBe(chart);
+    expect(ws.active).toBe(secondary);
+    expect(adapter.gridSettings()).toEqual(grid);
+    expect(adapter.getDrawings()[0]?.meta.private).toBe(true);
+    adapter.replayTo(100);
+    adapter.restoreGridCells(grid, new Set(['rsi']), adapter.getGridSync());
+    await adapter.whenReady();
+    expect(adapter.getReplayState().asOfMs).toBe(100);
+    expect(secondary.chart.lastSwitch.data).toEqual([]);
+    expect(adapter.gridSettings().cells[0]!.comparisons).toHaveLength(0);
   });
 
   it('keeps native drawing sync off for adapter, toolbar and restored workspace state', async () => {

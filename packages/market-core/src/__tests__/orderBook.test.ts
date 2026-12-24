@@ -101,3 +101,20 @@ describe('public order book', () => {
     await core.close();
   });
 });
+
+describe('public perpetual mark prices', () => {
+  it.each(['okx', 'binance'] as const)('reads a validated %s mark and rejects cross-instrument data', async venue => {
+    const ref = { ...market, venue, marketType: 'perp' as const };
+    let wrong = false;
+    const fetchImpl = vi.fn(async () => Response.json(venue === 'okx'
+      ? { code: '0', data: [{ instId: wrong ? 'XYZ' : 'BTC-USDT-SWAP', ts: String(now()), markPx: '105.5' }] }
+      : { symbol: wrong ? 'XYZ' : 'BTCUSDT', time: now(), markPrice: '105.5' }));
+    const core = createMarketCore({ now, fetchImpl });
+    await expect(core.getMarkPrice({ market })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await core.getMarkPrice({ market: ref })).toMatchObject({ market: ref, last: 105.5, timeMs: now() });
+    wrong = true;
+    await expect(core.getMarkPrice({ market: ref })).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
+    await core.close();
+  });
+});

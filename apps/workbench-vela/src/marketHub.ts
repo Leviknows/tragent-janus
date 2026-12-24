@@ -6,8 +6,9 @@ import { createToggleGroup } from '@luxalgo/vela-ui/toggle-group';
 import { createTreemap, type TreemapItem } from '@luxalgo/vela-ui/treemap';
 import { Dialog, extractBaseAsset, resolveAssetIconDataUri, resolveVenueIconDataUri } from '@tragent-janus/adapter-vela';
 import { TIMEFRAME_MS, type Bar, type MarketRef, type SymbolCatalogEntry as Entry } from '@tragent-janus/protocol';
-import { amplitude, breadth, closedPrices, dailySeries, marketRows, type HubFilter, type QuoteMap } from './marketHubModel';
+import { amplitude, breadth, closedPrices, dailySeries, marketRows, moveBucket, turnover, type HubFilter, type QuoteMap } from './marketHubModel';
 import { createComparison, marketLabel, maxComparisons, node, percent, shortDate, tint } from './marketHubCompare';
+import { createResearch } from './marketHubResearch';
 import './marketHub.css';
 
 export interface MarketHubDeps {
@@ -18,7 +19,7 @@ export interface MarketHubDeps {
   getActiveId(): string;
   onSelect(market: MarketRef): Promise<void>;
   getMode(): 'offline' | 'live' | 'replay' | 'disconnected';
-  getDailyBars(market: MarketRef): Promise<readonly Bar[]>;
+  getDailyBars(market: MarketRef, extended?: boolean): Promise<readonly Bar[]>;
   notify(message: string): void;
 }
 
@@ -70,6 +71,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   let generation = 0;
   let pending = 0;
   const history = new Map<string, Map<number, number> | null>();
+  const extended = new Map<string, readonly Bar[] | null>();
   const loading = new Set<string>();
   const comparisons = new Set<string>();
   const allowsData = () => mode === 'live' || mode === 'offline';
@@ -79,7 +81,8 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   const bar = node('div', 'mh-bar');
   const pages = createToggleGroup({
     label: '行情视图', items: [
-      { value: 'table', label: '行情列表' }, { value: 'map', label: '热力图' }, { value: 'compare', label: '收益对比' },
+      { value: 'table', label: '行情列表' }, { value: 'map', label: '热力图' },
+      { value: 'study', label: '品种研究' }, { value: 'compare', label: '收益对比' },
     ],
     onValueChange: switchView,
   });
@@ -126,7 +129,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   const results = node('div');
   list.append(columns, results);
   const map = createTreemap({
-    label: '按交易所和市场类型分组，各品种等面积，分组数值为涨跌中位数',
+    label: '行情热力图，分组数值为涨跌中位数',
     rootLabel: '全部市场', legend: true, drill: true, format: percent,
     onSelect(item) { choose(item.id); },
     onDrill(path) {
@@ -140,7 +143,20 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     },
   });
   const heat = node('div', 'mh-map');
-  heat.append(map.el, node('div', 'mh-note', '等面积 · 分组显示涨跌中位数，点击分组放大'));
+  const groupBy = createToggleGroup({
+    label: '热力图分组', size: 'sm', items: [{ value: 'venue', label: '分市场' }, { value: 'move', label: '分涨跌' }],
+    onValueChange: () => refresh(),
+  });
+  const weightBy = createToggleGroup({
+    label: '方块大小', size: 'sm', items: [{ value: 'equal', label: '等面积' }, { value: 'volume', label: '成交额' }],
+    onValueChange: () => refresh(),
+  });
+  const mapTools = node('div', 'mh-study-bar');
+  mapTools.append(groupBy.el, weightBy.el);
+  const mapNote = node('div', 'mh-note');
+  const groupLabel = (item: Entry) => groupBy.values[0] === 'move' ?
+    moveBucket(getQuotes().get(item.marketId)?.changePercent) : marketLabel(item);
+  heat.append(mapTools, map.el, mapNote);
   const empty = node('div', 'mh-empty');
   const preview = node('aside', 'mh-preview');
   const title = node('div', 'mh-pair');
@@ -185,8 +201,19 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       refresh();
     },
   });
+  const study = createResearch({
+    favorites: deps.getFavorites, history: extended, update: deps.onFavoritesChange,
+    retry: retryHistory, active: () => !disposed && view === 'study' && allowsData() && mode === deps.getMode(),
+    more: () => refresh(),
+    compare(ids) {
+      comparisons.clear();
+      ids.forEach(id => comparisons.add(id));
+      switchView('compare');
+    },
+    inspect(item) { chosen = item.marketId; switchView('table'); },
+  });
   const paused = node('div', 'mh-empty');
-  root.append(bar, stats, body, empty, comparison.el, paused);
+  root.append(bar, stats, body, empty, comparison.el, study.el, paused);
 
   function toggleStar(id: string) {
     const next = new Set(deps.getFavorites());
@@ -264,19 +291,29 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   }
 
   function renderMap() {
-    const ids = JSON.stringify(rows.map(row => row.marketId));
+    const weighted = weightBy.values[0] === 'volume';
+    const groups = new Map<string, TreemapItem[]>();
+    let count = 0;
+    rows.forEach(entry => {
+      const label = groupLabel(entry);
+      const weight = weighted ? turnover(getQuotes().get(entry.marketId)) : 1;
+      if (weight == null) return;
+      if (!groups.has(label)) groups.set(label, []);
+      const symbol = extractBaseAsset(entry.marketId);
+      const title = groupBy.values[0] === 'move' ? symbol + ' · ' + marketLabel(entry) : symbol;
+      groups.get(label)!.push({ id: entry.marketId, label: title, weight });
+      count++;
+    });
+    const ids = JSON.stringify([...groups]);
     if (ids !== mapIds) {
       mapIds = ids;
-      const groups = new Map<string, TreemapItem[]>();
-      rows.forEach(entry => {
-        const label = marketLabel(entry);
-        if (!groups.has(label)) groups.set(label, []);
-        groups.get(label)!.push({ id: entry.marketId, label: extractBaseAsset(entry.marketId) });
-      });
       map.setData([...groups].map(([label, children]) => ({ id: label, label, children })));
     }
+    map.el.hidden = !count;
+    mapNote.textContent = (weighted ? '估算成交额 = 24h 成交量 × 最新价 · 仅有可比报价的 USDT 品种，排除按张计量的合约 · ' +
+      count + ' / ' + rows.length + ' 个' : '等面积') + (count ? ' · 点击分组放大，显示涨跌中位数' : ' · 无可用成交额');
     const item = selected();
-    if (zoom && item && marketLabel(item) !== zoom) map.drillTo(null);
+    if (zoom && item && groupLabel(item) !== zoom) map.drillTo(null);
     map.setValues(new Map(rows.map(({ marketId }) => [marketId, getQuotes().get(marketId)?.changePercent ?? null])));
     map.setSelected(chosen);
   }
@@ -330,24 +367,28 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     ] as const) facts.append(node('span', 'mh-note', label), node('span', '', value));
   }
 
-  // Debounce quick row changes. Only the current preview or up to four compared
-  // symbols need history. Retire every result belonging to a prior feed mode.
+  // Fetch longer histories only for explicit research or comparison, two
+  // requests at a time. A page change immediately retires the old queue.
   function pumpHistory() {
-    if (disposed || !allowsData() || mode !== deps.getMode()) return;
-    const targets = view === 'compare' ? compared() : rows.filter(item => item.marketId === chosen);
+    if (historyTimer || disposed || !allowsData() || mode !== deps.getMode()) return;
+    const long = view === 'study' || view === 'compare';
+    const targets = view === 'study' ? study.targets() : view === 'compare' ? compared() :
+      rows.filter(item => item.marketId === chosen);
     for (const item of targets) {
       const id = item.marketId;
-      if (pending >= 2 || history.has(id) || loading.has(id)) continue;
+      if (pending >= 2 || (long ? extended : history).has(id) || loading.has(id)) continue;
       const token = generation;
       loading.add(id);
       pending++;
-      void deps.getDailyBars(item.market).then(closedPrices, () => null).then(data => {
+      void deps.getDailyBars(item.market, long).catch(() => null).then(data => {
         pending--;
         if (disposed) return;
         if (token === generation && mode === deps.getMode()) {
           loading.delete(id);
-          history.set(id, data);
+          if (long) extended.set(id, data);
+          history.set(id, data && closedPrices(data));
           if (view === 'compare') comparison.render();
+          else if (view === 'study') study.render();
           else if (chosen === id) previewHistory();
         }
         pumpHistory();
@@ -356,6 +397,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   }
 
   function retryHistory() {
+    for (const [id, data] of extended) if (!data) extended.delete(id);
     for (const [id, data] of history) if (!data) history.delete(id);
     refresh();
   }
@@ -363,6 +405,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   function resetHistory() {
     generation++;
     history.clear();
+    extended.clear();
     loading.clear();
     clearTimeout(historyTimer);
     clearTimeout(rolloverTimer);
@@ -406,9 +449,11 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       resetHistory();
       onlyQuotes = false;
       comparison.clear();
+      study.clear();
       renderPreview();
       previewHistory();
       map.setData([]);
+      mapNote.textContent = '';
       mapIds = '';
       for (const tip of root.querySelectorAll<HTMLElement>('[data-slot="line-chart-tip"], [data-slot="treemap-tip"]')) {
         tip.hidden = true;
@@ -428,21 +473,26 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       badge.dataset.mode = mode;
       for (const id of comparisons) if (!deps.getCatalog().some(e => e.marketId === id)) comparisons.delete(id);
     }
-    const research = view === 'compare';
-    filters.hidden = stats.hidden = research;
-    comparison.el.hidden = !research || !allowsData();
-    paused.hidden = !research || allowsData();
+    const comparing = view === 'compare';
+    const studying = view === 'study';
+    filters.hidden = comparing;
+    stats.hidden = comparing || studying;
+    study.el.hidden = !studying || !allowsData();
+    comparison.el.hidden = !comparing || !allowsData();
+    paused.hidden = (!comparing && !studying) || allowsData();
     paused.textContent = status[mode];
-    if (research) {
+    const filtered = () => marketRows(deps.getCatalog(), getQuotes(), {
+      query: search.input.value, venue: venue.value, type: type.value,
+      favorites: scope.values[0] === 'stars' ? deps.getFavorites() : undefined,
+      sort: view === 'table' ? sort : undefined,
+    });
+    if (comparing || studying) {
       body.hidden = empty.hidden = true;
       if (onlyQuotes || !allowsData()) return;
-      comparison.render();
+      if (comparing) comparison.render();
+      else study.setRows(filtered());
     } else {
-      rows = marketRows(deps.getCatalog(), getQuotes(), {
-        query: search.input.value, venue: venue.value, type: type.value,
-        favorites: scope.values[0] === 'stars' ? deps.getFavorites() : undefined,
-        sort: view === 'table' ? sort : undefined,
-      });
+      rows = filtered();
       if (!selected()) chosen = rows[0]?.marketId ?? '';
       body.hidden = !rows.length;
       empty.hidden = !!rows.length;
@@ -465,7 +515,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       previewHistory();
     }
     clearTimeout(historyTimer);
-    historyTimer = window.setTimeout(pumpHistory, 160);
+    historyTimer = window.setTimeout(() => { historyTimer = 0; pumpHistory(); }, 160);
   }
 
   root.onkeydown = event => {
@@ -475,14 +525,14 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       search.input.focus();
       return;
     }
-    if (event.target !== search.input && !results.contains(event.target as Node)) return;
+    if (view === 'study' || (event.target !== search.input && !results.contains(event.target as Node))) return;
     if (event.key === 'Enter' && (event.target === search.input || event.target === cells.get(chosen)?.pair)) {
       event.preventDefault();
       select(selected());
     } else if (rows.length && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       event.preventDefault();
       const offset = event.key === 'ArrowDown' ? 1 : -1;
-      const available = view === 'map' && zoom ? rows.filter(item => marketLabel(item) === zoom) : rows;
+      const available = view === 'map' && zoom ? rows.filter(item => groupLabel(item) === zoom) : rows;
       if (!available.length) return;
       const i = available.findIndex(row => row.marketId === chosen);
       choose(available[(i + offset + available.length) % available.length]!.marketId);
@@ -504,6 +554,17 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       clearTimeout(historyTimer);
       clearTimeout(rolloverTimer);
       comparison.destroy();
+      study.destroy();
+      pages.destroy();
+      search.destroy();
+      scope.destroy();
+      retry.destroy();
+      openChart.destroy();
+      compare.destroy();
+      favorite.destroy();
+      sortButtons.forEach(button => button.destroy());
+      groupBy.destroy();
+      weightBy.destroy();
       line.destroy();
       map.destroy();
       dialog.destroy();

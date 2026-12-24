@@ -225,17 +225,17 @@ describe('loopback security', () => {
 });
 
 describe('stdio MCP tools over the SDK transport', () => {
-  it('lists seven reads and seven workbench writes without trading tools or owner privileges', async () => {
+  it('lists eight reads and eight workbench writes without trading tools or owner privileges', async () => {
     const client = await connectMcp();
     const { tools } = await client.listTools();
     const names = tools.map(tool => tool.name);
     const readOnly = [
       'get_bars', 'get_snapshot', 'get_indicators', 'inspect_as_of', 'get_market_analysis',
-      'get_viewport_snapshot', 'capture_chart',
+      'get_viewport_snapshot', 'capture_chart', 'get_chart_question',
     ];
-    expect(tools).toHaveLength(14);
+    expect(tools).toHaveLength(16);
     expect(names).toEqual([
-      ...readOnly, 'set_market', 'draw', 'update_drawing', 'remove_drawing',
+      ...readOnly, 'reply_to_chart_question', 'set_market', 'draw', 'update_drawing', 'remove_drawing',
       'set_marks', 'replay_to', 'exit_replay',
     ]);
     for (const trading of ['place_order', 'buy', 'sell', 'cancel_order', 'get_balance']) {

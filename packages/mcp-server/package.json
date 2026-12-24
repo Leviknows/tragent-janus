@@ -1,7 +1,7 @@
 {
   "name": "@tragent-janus/mcp-server",
   "version": "0.1.0",
-  "description": "Standard stdio MCP server (14 read/write tools, zero trading) and 127.0.0.1 loopback HTTP/WS bridge with stream relay for tragent-janus.",
+  "description": "Standard stdio MCP server (16 read/write tools, zero trading) and 127.0.0.1 loopback HTTP/WS bridge with stream relay for tragent-janus.",
   "license": "MIT",
   "repository": {
     "type": "git",

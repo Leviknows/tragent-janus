@@ -276,6 +276,24 @@ export function createExchangeClient({
     return parseQuote(market, payload, now());
   }
 
+  async function fetchMarkPrice(market: MarketRef): Promise<MarketQuote> {
+    if (market.marketType !== 'perp') throw new JanusServiceError('INVALID_PARAMS', 'Expected a perpetual market', 400);
+    const okx = market.venue === 'okx';
+    const url = new URL(okx ? 'https://www.okx.com/api/v5/public/mark-price' : 'https://fapi.binance.com/fapi/v1/premiumIndex');
+    const symbol = okx ? normalizeOkxSymbol(market.symbol, 'perp') : normalizeBinanceSymbol(market.symbol);
+    if (okx) url.searchParams.set('instType', 'SWAP');
+    url.searchParams.set(okx ? 'instId' : 'symbol', symbol);
+    const payload = await getPage(market.venue, url, true);
+    const row = okx && Array.isArray(payload) ? payload[0] : payload;
+    if (!row || typeof row !== 'object' || (okx ? row.instId : row.symbol) !== symbol) throw upstream('Invalid mark instrument');
+    const result = MarketQuoteSchema.safeParse({
+      marketId: formatMarketId(market), market, last: numeric(okx ? row.markPx : row.markPrice),
+      timeMs: numeric(okx ? row.ts : row.time),
+    });
+    if (!result.success || result.data.last <= 0 || result.data.timeMs > now() + 5000) throw upstream('Invalid mark price');
+    return result.data;
+  }
+
   async function fetchOrderBook(market: MarketRef): Promise<OrderBook> {
     const payload = await getPage(market.venue, liveMarketUrl(market, 'depth'), true);
     return parseOrderBook(market, payload, now());
@@ -316,7 +334,7 @@ export function createExchangeClient({
     return Array.from(byTime.values()).sort((a, b) => a.openMs - b.openMs);
   }
 
-  return { fetchBars, fetchQuote, fetchOrderBook, fetchRecentTrades, close: () => controller.abort() };
+  return { fetchBars, fetchQuote, fetchMarkPrice, fetchOrderBook, fetchRecentTrades, close: () => controller.abort() };
 }
 
 export function createExchangeFetcher(options: ExchangeOptions = {}) {

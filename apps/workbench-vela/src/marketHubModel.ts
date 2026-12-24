@@ -93,3 +93,88 @@ export function correlation(a: readonly (number | null)[], b: readonly (number |
   });
   return { n, value: n >= 3 && aa > 0 && bb > 0 ? Math.max(-1, Math.min(1, ab / Math.sqrt(aa * bb))) : null };
 }
+
+// The quote volume for OKX swaps is contracts, not base units. Never compare it
+// with USDT turnover, or mix in unrelated quote currencies.
+export function turnover(quote?: MarketQuote): number | undefined {
+  if (!quote?.volume || quote.volume < 0 || !/USDT$/.test(quote.market.symbol) ||
+      (quote.market.venue === 'okx' && quote.market.marketType === 'perp')) return;
+  const value = quote.volume * quote.last;
+  if (value > 0 && Number.isFinite(value)) return value;
+}
+
+export function moveBucket(move?: number) {
+  return move == null ? '暂无报价' : move > 0 ? '上涨' : move < 0 ? '下跌' : '平盘';
+}
+
+export const researchPageSize = 12;
+export const researchColumns = {
+  change: '单日涨跌', ratio: '量比', spark: '30 日走势', week: '7 日', month: '30 日',
+  quarter: '90 日', half: '6 个月', ytd: '年初至今', year: '1 年', highGap: '距 52 周高点', drawdown: '1 年回撤',
+};
+export type ResearchField = keyof typeof researchColumns;
+export const columnIds = Object.keys(researchColumns) as ResearchField[];
+
+export function readColumns(value: unknown) {
+  if (!Array.isArray(value)) return [...columnIds];
+  const order = [...new Set(value.filter((key): key is ResearchField => columnIds.includes(key)))];
+  return order.length ? order : [...columnIds];
+}
+
+// Calendar periods use the last day of the target month if necessary.
+export function periodDays(end: number, period: string): number {
+  const stamp = new Date(end);
+  const year = stamp.getUTCFullYear(), month = stamp.getUTCMonth();
+  if (period === 'ytd') return (end - Date.UTC(year, 0, 0)) / day;
+  if (period !== 'year' && period !== 'half') return Number(period);
+  const from = month - (period === 'year' ? 12 : 6);
+  return (end - Date.UTC(year, from, Math.min(stamp.getUTCDate(), new Date(Date.UTC(year, from + 1, 0)).getUTCDate()))) / day;
+}
+
+export function researchMetrics(bars: readonly Bar[], end: number) {
+  const prices = closedPrices(bars);
+  const indexed = new Map(bars.filter(b => b.closed && prices.has(b.openMs)).map(b => [b.openMs, b]));
+  const last = indexed.get(end);
+  const previous = Array.from({ length: 20 }, (_, i) => indexed.get(end - (i + 1) * day)?.volume);
+  const mean = previous.reduce<number>((sum, v) => sum + (v ?? NaN), 0) / previous.length;
+  const high = Math.max(...Array.from({ length: 364 }, (_, i) => indexed.get(end - i * day)?.high ?? NaN));
+  const month = dailySeries(prices, end, 30);
+  const year = dailySeries(prices, end, periodDays(end, 'year'));
+  const change = (count: number) => dailySeries(prices, end, count).gain;
+  return {
+    change: change(1), week: change(7), month: month.gain, quarter: change(90),
+    half: change(periodDays(end, 'half')), ytd: change(periodDays(end, 'ytd')),
+    year: year.gain, drawdown: year.drawdown, daily: dailySeries(prices, end, 5).returns,
+    highGap: last && high > 0 ? 100 * (last.close / high - 1) : null,
+    ratio: last && mean > 0 ? last.volume / mean : null,
+    spark: month.gains.includes(null) ? [] : month.gains as number[],
+  };
+}
+
+export function equalWeightFiveDays(series: readonly (readonly (number | null)[])[]) {
+  const complete = series.filter(path => path.length === 5 && !path.includes(null));
+  if (!complete.length) return { gain: null, count: 0 };
+  let equity = 1;
+  for (let i = 0; i < 5; i++) equity *= 1 + complete.reduce((sum, path) => sum + path[i]!, 0) / complete.length;
+  return { gain: (equity - 1) * 100, count: complete.length };
+}
+
+// Only rank a day when the entire comparison set has a price. Ties share rank
+// but do not count as outright leads.
+export function ranks(lines: readonly { gains: readonly (number | null)[] }[]) {
+  const last = lines.map(line => line.gains.at(-1) ?? null);
+  const leads = lines.map(() => 0);
+  let samples = 0;
+  if (lines.length > 1) for (let i = 1; i < lines[0]!.gains.length; i++) {
+    const values = lines.map(line => line.gains[i]);
+    if (values.some(value => value == null)) continue;
+    samples++;
+    const high = Math.max(...values as number[]);
+    const winner = values.indexOf(high);
+    if (winner === values.lastIndexOf(high)) leads[winner] = leads[winner]! + 1;
+  }
+  return last.map((value, i) => ({
+    rank: last.includes(null) || value == null ? null : 1 + last.filter(v => v! > value).length,
+    leads: leads[i]!, samples,
+  }));
+}

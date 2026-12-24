@@ -50,12 +50,12 @@ async function setup(commandTimeoutMs?: number) {
   await server.connect(serverSide);
   await client.connect(clientSide);
 
-  async function connect(clientId = 'test-workbench') {
+  async function connect(clientId = 'test-workbench', capabilities: string[] = []) {
     const ws = new WebSocket(bridge.wsUrl, { headers: { 'X-Janus-Token': bridge.token } });
     onTestFinished(() => ws.terminate());
     await once(ws, 'open');
     const registered = once(ws, 'message');
-    ws.send(JSON.stringify({ id: 1, method: 'workbench_register', params: { clientId } }));
+    ws.send(JSON.stringify({ id: 1, method: 'workbench_register', params: { clientId, capabilities } }));
     const [raw] = await registered;
     expect(JSON.parse(raw.toString())).toEqual({ id: 1, ok: true, result: { registered: true, clientId } });
     return ws;
@@ -446,5 +446,50 @@ describe('M2 workbench over MCP and the loopback bridge', () => {
     expect((await pending).structuredContent).toEqual(counts);
     const [raw] = await reply;
     expect(JSON.parse(raw.toString())).toEqual({ id: 2, ok: true, result: { pong: true } });
+  });
+});
+
+describe('chart questions over MCP and the bridge', () => {
+  const question = {
+    questionId: 'a89e9fbc-975d-45fa-9a64-4ca61f080ca1', prompt: 'Explain this drawing',
+    market: query.market, timeframe: query.timeframe, snapshotVersion: 'a'.repeat(64), asOfMs: null,
+    visibleFromMs: 0, visibleToMs: start, recentBars: [], reference: sketch,
+    screenshot: 'data:image/png;base64,AQID', pine: { source: 'indicator("My study")' },
+  };
+  it('delivers an explicit attachment as an image and passes back a draft, never execution instructions', async () => {
+    const { connect, call } = await setup();
+    const ws = await connect('vela', ['chart_questions']);
+    const read = call('get_chart_question');
+    ack(ws, await nextCommand(ws, 'get_chart_question'), { question });
+    const res = await read;
+    expect(res.structuredContent).toMatchObject({ question: { reference: sketch, pine: question.pine } });
+    expect(JSON.stringify(res.structuredContent)).not.toContain('base64');
+    expect(res.content[1]).toEqual({ type: 'image', data: 'AQID', mimeType: 'image/png' });
+    const input = { questionId: question.questionId, message: 'Explanation', pineDraft: 'plot(close)' };
+    expectError(await call('reply_to_chart_question', { ...input, run: true }), 'INVALID_PARAMS');
+    expectError(await call('reply_to_chart_question', { ...input, pineDraft: 'x'.repeat(32001) }), 'INVALID_PARAMS');
+    const answer = call('reply_to_chart_question', input);
+    const frame = await nextCommand(ws, 'reply_to_chart_question');
+    expect(frame.payload).toEqual(input);
+    const receipt = { questionId: question.questionId, delivered: true };
+    ack(ws, frame, receipt);
+    expect((await answer).structuredContent).toEqual(receipt);
+  });
+
+  it('rejects private or future references and unsupported workbenches', async () => {
+    const { connect, call } = await setup();
+    await connect('legacy');
+    expectError(await call('get_chart_question'), 'NOT_IMPLEMENTED_YET');
+    const ws = await connect('vela', ['chart_questions']);
+    for (const patch of [
+      { reference: { ...sketch, meta: { ...sketch.meta, private: true }, text: 'secret drawing' } },
+      { asOfMs: start - 1 },
+    ]) {
+      const read = call('get_chart_question');
+      ack(ws, await nextCommand(ws, 'get_chart_question'), { question: { ...question, ...patch } });
+      const result = await read;
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('secret drawing');
+    }
   });
 });

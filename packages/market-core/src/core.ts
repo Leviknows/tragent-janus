@@ -75,6 +75,13 @@ export function createMarketCore(options: MarketCoreOptions = {}): Required<Mark
 
   return {
     getBars,
+    async getMarkPrice(input) {
+      ensureOpen();
+      const { market } = validate(LiveMarketRequestSchema, input);
+      const quote = await exchange.fetchMarkPrice(market);
+      ensureOpen();
+      return quote;
+    },
     async getOrderBook(input) {
       ensureOpen();
       const { market } = validate(LiveMarketRequestSchema, input);

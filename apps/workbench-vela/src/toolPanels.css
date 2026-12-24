@@ -16,3 +16,21 @@
 .janus-tools .jt-quote { text-align: left; font-size: 15px; padding: 7px 0; background: transparent; }
 .janus-tools button:not(:disabled):hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 .janus-tools button:disabled { opacity: .65; cursor: default; }
+.janus-tools .jt-import { color: var(--janus-action); margin: 0 0 12px; padding: 5px 8px; background: var(--janus-hover); }
+.janus-tools .jt-actions { flex-wrap: wrap; }
+.janus-tools article > :is(strong, span) { min-width: 0; overflow-wrap: anywhere; }
+#chart-host .vela-widget-compare:disabled { opacity: .4; cursor: default; }
+.janus-tools form > :is(select, input) {
+  width: 100%; min-width: 0; box-sizing: border-box; height: 32px; border-radius: 6px;
+  padding-inline: 8px; color: var(--janus-fg); font: inherit;
+  background: var(--janus-raised); border: 1px solid var(--janus-line);
+}
+.janus-tools form > button[hidden], .janus-tools form > p[hidden] { display: none; }
+.janus-tools .jt-sample { width: 100%; height: auto; border: 1px solid var(--janus-line); border-radius: 6px; }
+.janus-tools .jt-import + .jt-import { margin-inline-start: 6px; }
+#janus-menu-popover[data-trigger="janus.layout"]:popover-open {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(246px, 100vw - 24px);
+}
+#janus-menu-popover[data-trigger="janus.layout"] :is(hr, [role="menuitemcheckbox"]) { grid-column: 1 / -1; }

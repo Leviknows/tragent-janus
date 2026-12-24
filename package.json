@@ -29,7 +29,8 @@
     "poc:vela:dev": "pnpm --filter @tragent-janus/poc-vela dev",
     "poc:vela:verify": "pnpm --filter @tragent-janus/poc-vela verify",
     "workbench:vela:dev": "pnpm --filter @tragent-janus/workbench-vela dev",
-    "workbench:vela:e2e": "pnpm --filter @tragent-janus/workbench-vela e2e"
+    "workbench:vela:e2e": "pnpm --filter @tragent-janus/workbench-vela e2e",
+    "pine:install": "npm ci --prefix extensions/pine --cache extensions/pine/node_modules/.cache --ignore-scripts --no-audit --no-fund && npm --prefix extensions/pine run build && npm --prefix extensions/pine test"
   },
   "devDependencies": {
     "@types/node": "^22.12.0",

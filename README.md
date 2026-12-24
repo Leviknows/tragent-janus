@@ -7,15 +7,15 @@ Janus is an open-source workbench that runs locally. Connect an AI agent through
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![CI](https://github.com/Leviknows/tragent-janus/actions/workflows/ci.yml/badge.svg)
 ![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-green.svg)
-![MCP Tools: 14](https://img.shields.io/badge/MCP_tools-14_(7R_%2F_7W)-786de1.svg)
+![MCP Tools: 16](https://img.shields.io/badge/MCP_tools-16_(8R_%2F_8W)-786de1.svg)
 ![Zero Trading](https://img.shields.io/badge/trading_execution-none-emerald.svg)
 
-[Quickstart](#quickstart) · [Connect an MCP client](#connect-an-mcp-client) · [Try an AI chart review](#try-an-ai-chart-review) · [Shared features](#shared-features) · [Vela market tools](#vela-market-tools) · [MCP tool reference](#mcp-tools-14-total-zero-trading)
+[Quickstart](#quickstart) · [Connect an MCP client](#connect-an-mcp-client) · [Try an AI chart review](#try-an-ai-chart-review) · [Shared features](#shared-features) · [Vela market tools](#vela-market-tools) · [MCP tool reference](#mcp-tools-16-total-zero-trading)
 
 | [TradeCanvas](https://github.com/bonguynvan/tradecanvas) · default | [Vela](https://velacharts.dev) |
 | --- | --- |
 | [![TradeCanvas showing the BTCUSDT hourly chart, VEGAS, RSI and market structure analysis](./docs/images/workbench-tradecanvas.jpg)](./docs/images/workbench-tradecanvas.jpg) | [![Vela showing the same hourly BTCUSDT chart, VEGAS, RSI and ten levels of order book depth](./docs/images/workbench-vela.jpg)](./docs/images/workbench-vela.jpg) |
-| **Analyze price action.** Compare symbols, draw on a synchronized grid and review market structure next to the chart. Customize the native Chinese toolbar with seven UI presets. | **Scan markets and inspect order flow.** Explore heatmaps and compare returns in the Market Hub. Open depth, trade footprint, TPO and price alerts in the sidebar. Save workspaces locally. |
+| **Analyze price action.** Compare symbols, draw on a synchronized grid and review market structure next to the chart. Customize the native Chinese toolbar with seven UI presets. | **Ask about a drawing and try a Pine script.** Review chart questions with your agent, compare markets in the Hub, inspect order flow and save multi-chart workspaces. Script execution uses an [optional local extension](./docs/pine.md). |
 | `@tradecanvas/chart` · `pnpm dev` · port `5179` | `@luxalgo/vela` · `pnpm dev:vela` · port `5181` |
 
 The two charts show the same Binance BTCUSDT 1-hour snapshot, down to the closing price, VEGAS lines and RSI value. Click either screenshot to enlarge it.
@@ -53,7 +53,7 @@ Open the printed **`PREVIEW_URL`** for live Binance and OKX data. The bare `WORK
 
 ## Connect an MCP client
 
-Both engines support the same [14 MCP tools](#mcp-tools-14-total-zero-trading). The client launches the Janus server over **stdio**. Its local WebSocket bridge connects the server to your chart.
+The engines share 14 [MCP tools](#mcp-tools-16-total-zero-trading). Vela supports two additional tools for questions and replies inside the chart. The client launches the Janus server over **stdio**. Its local WebSocket bridge connects the server to your chart.
 
 ### 1. Start the chart UI
 
@@ -173,47 +173,58 @@ After [pairing either workbench](#connect-an-mcp-client), draw a horizontal line
 
 The agent reads your notes and the time and price coordinates of your drawings with `get_viewport_snapshot`. It can pass `viewport.snapshotVersion` to `get_indicators` or `get_market_analysis` to analyze the same candles, then call `draw` to mark its findings on your chart.
 
+### Ask from Vela
+
+Select a public drawing and choose **问 AI**, or open **图表问答** in the sidebar. Write a question, optionally attach a chart image or Pine source, then choose **发布给 MCP**. Choose **复制请求** and paste the request into your paired AI client. The client reads the question and posts its answer back to the chart. [See the workflow and privacy controls](./docs/vela-collaboration.md).
+
+### Run a Pine script in Vela
+
+Open **Pine 编辑器** to edit scripts and save local versions. For execution, first review the [extension requirements and limits](./docs/pine.md), then run `pnpm pine:install` once from the repository root. Choose the EMA example or the simulated moving-average strategy and press **运行**. You decide whether to load and run any draft proposed by your agent.
+
 ## Shared features
 
 - **Versioned data.** Both adapters use `market-core` for Binance and OKX bars, canonical indicators and market structure analysis. Each snapshot records `closed`, `closeMs`, `gaps`, `asOfMs` and a SHA-256 `snapshotVersion`. The browser talks to the local bridge. Node handles exchange connections.
 - **Replay.** `replay_to` includes only bars with `closeMs <= asOfMs`. It pauses live updates and hides future drawings and marks. Indicators and analysis use the same cutoff.
 - **Market analysis.** `get_market_analysis` uses `@tradecanvas/core` with either chart engine to detect 64 candlestick patterns, fair value gaps, order blocks, divergences and session volume profiles.
 - **Drawing privacy.** Owner-private drawings stay out of MCP reads, chart captures and secondary grid cells. You can share public drawings and marks with an agent.
-- **No trade execution.** The 14 tools read data and control charts. Janus has no order entry, position ledger or exchange API key fields.
+- **No trade execution.** MCP tools read data, control charts and exchange review messages. Janus has no order entry, position ledger or exchange API key fields.
 
 ## Vela market tools
 
 | Vela control | What you can do |
 |---|---|
-| 行情 Hub | Filter and sort markets or favorites, inspect 24-hour breadth and an equal-weight heatmap, and compare up to four instruments over 7, 30 or 90 closed UTC days. Use the arrow keys in search and Enter to switch the primary chart. |
+| 行情 Hub | Filter research columns, inspect volume and 52-week ranges, edit favorites in batches and explore grouped heatmaps. Compare up to four listings over periods from seven days to a year, including year to date. |
 | 品种搜索 | Enter a complete pair such as `NEARUSDT`. Bridge search returns candidates. A successful candle read adds a new pair to the recent list. |
-| 价格提醒 | Monitor upward, downward or two-way crossings while the paired page is open. Alerts are local, one-shot and sample-based. A gap over 15 seconds resets the crossing baseline. |
+| 画线归属与隔离 | Search Vela tools by name, star favorites, manage privacy and ask about a specific public drawing. |
+| 价格提醒 | Create a level or project a line from its current anchors. Choose the last price, bid/ask midpoint or perpetual mark price. Enable browser notifications if desired. Alerts are local, one-shot and sample-based. A gap over 15 seconds resets the crossing baseline. |
 | 盘口深度 | Inspect 5, 10 or 20 levels per side, the spread, cumulative sizes and a ladder. Click a level to copy its price. |
 | 逐笔成交与足迹 | View the latest 25, 50 or 100 public trades and their volume by price, aggressor delta and point of control. This rolling sample can omit trades between polls. |
 | TPO 价格分布 | Explore 12, 24 or 48 closed bars in 12, 20 or 32 price bins. Each bar contributes one visit to each bin in its high-low range. Select a letter to inspect that period. |
-| 工作区 | Save the primary market, timeframe, indicator inputs, grid layout, sync settings and theme locally. Drawings stay in their own market/timeframe store. |
+| 工作区 | Save per-cell markets, comparisons, indicators, layouts, sync settings and appearance. Import and export JSON presets. Drawings and scripts stay separate. |
 | 回放 | Rewind or select a UTC cutoff, step by one bar or play at 0.5× to 4×. Every step waits for a bounded snapshot. |
 
 The mobile bar includes the Hub. The **更多** menu contains the panels and replay settings. Only connected sessions use exchange quotes, depth, public trades and price alerts. Replay pauses those feeds and hides live comparisons. The Hub labels synthetic demo prices explicitly. See [Vela data boundaries](./ARCHITECTURE.md#vela-market-tools) for details.
 
-## MCP Tools (14 Total, Zero Trading)
+## MCP Tools (16 Total, Zero Trading)
 
 | Category | Tool | Description |
 |---|---|---|
-| **Read (7)** | `get_bars` | Fetch a versioned bar snapshot (`closed`, `closeMs`, `gaps`, `snapshotVersion`) |
+| **Read (8)** | `get_bars` | Fetch a versioned bar snapshot (`closed`, `closeMs`, `gaps`, `snapshotVersion`) |
 | | `get_snapshot` | Retrieve an immutable snapshot from the LRU cache by SHA-256 version |
 | | `get_indicators` | Compute canonical indicators (`sma`, `ema`, `vegas`, `rsi`, `macd`, `boll`, `atr`, `vwap`) |
 | | `inspect_as_of` | Inspect closed bars & canonical indicators at an `asOfMs` cutoff |
 | | `get_market_analysis` | Headless SMC & 64 candlestick pattern analysis (`FVG`, `OB`, `divergence`, `SVP`) |
 | | `get_viewport_snapshot` | Read bars, indicators, marks and non-private chart annotations, including text and time/price coordinates |
 | | `capture_chart` | Capture a crisp 2× DPR PNG/WebP chart image (hides private owner sketches) |
-| **Write (7)** | `set_market` | Switch workbench market, timeframe, and canonical indicators |
+| | `get_chart_question` | Read one pending Vela question and its frozen context, including any explicit attachments |
+| **Write (8)** | `set_market` | Switch workbench market, timeframe, and canonical indicators |
 | | `draw` | Add trendlines, price levels, rectangles or notes as `agent` or `mcp` drawings (`untrustedText: true`) |
 | | `update_drawing` | Incrementally patch a public drawing (blocks private owner drawings) |
 | | `remove_drawing` | Remove a public drawing by ID |
 | | `set_marks` | Push external `priceLines` (`entry`/`stop_loss`/`take_profit`) and event `marks` |
 | | `replay_to` | Enter hard anti-lookahead replay at `asOfMs` |
 | | `exit_replay` | Exit replay and resume live streaming |
+| | `reply_to_chart_question` | Reply to a pending Vela question by ID, optionally including a Pine draft for review |
 
 ## Monorepo Layout
 
@@ -221,7 +232,7 @@ The mobile bar includes the Hub. The **更多** menu contains the panels and rep
 |---|---|
 | `packages/protocol` | Engine-agnostic Zod v4 schemas (`zod`-only dependency) |
 | `packages/market-core` | Headless Binance/OKX REST + ref-counted WS streaming, rate-limit guard, canonical indicators, 5 `@tradecanvas/core` analyzers, 31-symbol catalog |
-| `packages/mcp-server` | Standard stdio MCP server (14 tools) + `127.0.0.1` loopback HTTP/WS bridge & stream relay |
+| `packages/mcp-server` | Standard stdio MCP server (16 tools) + `127.0.0.1` loopback HTTP/WS bridge & stream relay |
 | `packages/adapter-tradecanvas` | Thin `@tradecanvas/chart` `ChartWidgetGrid` implementation of `ChartAdapter` |
 | `packages/adapter-vela` | `@luxalgo/vela` implementation of `ChartAdapter` using `VelaWorkspace`, Chinese localization, local SVG symbol icons and an optional `ScriptingEngine` hook |
 | `apps/workbench` | Single native TradeCanvas toolbar shell with CSP loopback lock, watchlist, 7 UI presets, and `#janus-external-panel-mount` |
@@ -256,7 +267,7 @@ pnpm mcp:bridge          # Start standalone MCP stdio + loopback bridge on port 
 ## Acknowledgments
 
 - **[TradeCanvas](https://github.com/bonguynvan/tradecanvas)** (`@tradecanvas/chart` and `@tradecanvas/core`, MIT License) — default charting engine, native toolbar/drawing SVG icons, and pure headless candlestick pattern & SMC detectors.
-- **[Vela](https://github.com/LuxAlgo/Vela)** (`@luxalgo/vela`, Apache-2.0 License) — WebGL2 and Canvas 2D chart rendering, workspace and UI components. Janus preserves the chart attribution and [Vela NOTICE](./packages/adapter-vela/NOTICE) and excludes `@luxalgo/vela-pinets`.
+- **[Vela](https://github.com/LuxAlgo/Vela)** (`@luxalgo/vela`, Apache-2.0 License) — WebGL2 and Canvas 2D chart rendering, workspace and UI components. Janus preserves the chart attribution and [Vela NOTICE](./packages/adapter-vela/NOTICE) in its default build. The [optional Pine runtime](./docs/pine.md) is installed separately and has its own license.
 - **[Model Context Protocol SDK](https://github.com/modelcontextprotocol/typescript-sdk)** (`@modelcontextprotocol/sdk`) — stdio MCP server transport and protocol primitives.
 - **[Zod](https://github.com/colinhacks/zod)** (`zod`) — runtime schema validation for `@tragent-janus/protocol`.
 

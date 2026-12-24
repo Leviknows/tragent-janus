@@ -16,9 +16,24 @@ import {
 import {
   checkCanonicalSeries, ensureCanonicalNativesRegistered, sanitizeOverlayLabel, VelaCanonicalManager,
 } from './canonicalIndicators.js';
+import { fromVelaLayout, registerJanusLayouts, toVelaLayout, type VelaGridLayout } from './gridLayouts.js';
 import { VelaDrawingSync } from './drawingSync.js';
 import { ensureVelaZhLocale } from './locale.js';
 import { defaultResolveSymbolIcon } from './symbolIcons.js';
+
+export * from './gridLayouts.js';
+
+export interface VelaGridSettings {
+  primary: number;
+  active: number;
+  cells: {
+    market: MarketRef;
+    timeframe: Timeframe;
+    style: string;
+    natives: { type: string; inputs: Record<string, string | number | boolean>; visible?: boolean }[];
+    comparisons: { market: MarketRef; scale: 'same' | 'new-pane' | 'new-scale'; visible?: boolean }[];
+  }[];
+}
 
 export interface VelaSymbolInfo {
   symbol: string;
@@ -69,9 +84,6 @@ export const VELA_THEMES: Record<VelaThemePreset, UiTheme> = {
   graphite: createTheme(VELA_THEME_INPUTS.graphite),
   midnight: createTheme(VELA_THEME_INPUTS.midnight),
 };
-
-export const VELA_LAYOUTS = ['1x1', '1x2', '2x1', '2x2', '3x2', '3x3'] as const;
-export type VelaGridLayout = typeof VELA_LAYOUTS[number];
 
 export interface VelaGridSync {
   crosshair: boolean;
@@ -127,18 +139,6 @@ export function toVelaTimeframe(tf: Timeframe): string {
   return tf.endsWith('m') ? intervals[tf] : tf;
 }
 
-const layouts: Record<VelaGridLayout, string> = {
-  '1x1': '1', '1x2': '2h', '2x1': '2v', '2x2': '4', '3x2': 'g3x2', '3x3': 'g3x3',
-};
-
-export function toVelaLayout(layout: VelaGridLayout | string): string {
-  return Object.hasOwn(layouts, layout) ? layouts[layout as VelaGridLayout] : '1';
-}
-
-export function fromVelaLayout(id: string): VelaGridLayout {
-  return VELA_LAYOUTS.find(layout => layouts[layout] === id) ?? '1x1';
-}
-
 function toVelaBar({ openMs, open, high, low, close, volume }: Bar): OHLCV {
   return { time: openMs, open, high, low, close, volume };
 }
@@ -149,7 +149,7 @@ function toVelaBars(bars: readonly Bar[]): OHLCV[] {
 
 const providers = ['binance', 'binance_perp', 'okx', 'okx_perp'] as const;
 const defaultTopbar: TopbarComposition = {
-  left: ['symbol', 'timeframes', 'style', 'indicators', 'undo-redo', 'actions'],
+  left: ['symbol', 'compare', 'timeframes', 'style', 'indicators', 'undo-redo', 'actions'],
   right: ['actions', 'panels', 'screenshot', 'fullscreen'],
 };
 const initialReplay: ReplayState = {
@@ -352,6 +352,7 @@ export class VelaAdapter implements ChartAdapter {
     container: HTMLElement, cells?: Record<string, CellSeed>, sync?: VelaGridSync, primaryId?: string,
   ) {
     ensureVelaZhLocale();
+    registerJanusLayouts();
     ensureCanonicalNativesRegistered();
     this.detach = registerWidgetAttachment({
       id: 'janus.adapter.' + this.instanceId,
@@ -375,12 +376,15 @@ export class VelaAdapter implements ChartAdapter {
       ...(this.options.sidebar !== undefined ? { sidebar: this.options.sidebar } : {}),
       symbolMenuFromKey: this.options.symbolMenuFromKey ?? true,
       sync: {
-        crosshair: sync?.crosshair ?? true, symbol: sync?.symbol, timeframe: sync?.interval,
+        crosshair: false, symbol: sync?.symbol, timeframe: sync?.interval,
         viewport: sync?.time, drawings: false,
       },
     });
     this.reflectTheme();
     this.guardDrawingSync(ws);
+    // Vela checks renderer support when enabling sync. The constructor reads
+    // its initial options before it has created any cells.
+    if (sync?.crosshair ?? true) ws.sync.set('crosshair', true);
     // ws.chart follows focus. Snapshot ownership stays with the original cell.
     if (primaryId && ws.cell(primaryId)) ws.setActiveCell(primaryId);
     this.primary = ws.active;
@@ -409,6 +413,7 @@ export class VelaAdapter implements ChartAdapter {
     });
 
     const wire = (cell: ChartCell) => {
+      this.guardComparisons(cell);
       const chart = cell.chart;
       for (const [language, factory] of this.scriptingEngines) {
         if (engines[language] !== factory) chart.registerEngine(language, factory());
@@ -500,7 +505,11 @@ export class VelaAdapter implements ChartAdapter {
 
   getCurrentSnapshot(): BarSnapshot | null { return this.snapshot; }
   getDisplayedBars(): Bar[] { return [...this.displayed]; }
-  setStreamConnectionState(state: LiveStreamState): void { this.streamState = state; }
+  setStreamConnectionState(state: LiveStreamState): void {
+    this.streamState = state;
+    if (state === 'disconnected') this.clearComparisons();
+    this.refreshCompareButton();
+  }
   getStreamConnectionState(): LiveStreamState | undefined { return this.streamState; }
 
   async whenReady(): Promise<void> {
@@ -560,6 +569,8 @@ export class VelaAdapter implements ChartAdapter {
   private project(refreshSecondary: boolean): void {
     const { market, timeframe } = this.meta;
     const { asOfMs } = this.replay;
+    if (this.useInlineData) this.clearComparisons();
+    this.refreshCompareButton();
     const bars = this.snapshot!.bars;
     this.displayed = asOfMs === null ? [...bars] : bars.filter(b => b.closeMs <= asOfMs);
     const symbol = formatMarketId(market);
@@ -577,9 +588,10 @@ export class VelaAdapter implements ChartAdapter {
     }
   }
 
-  private refreshCell(cell: ChartCell, matchingOnly = false): void {
+  private refreshCell(cell: ChartCell, matchingOnly = false, target?: { symbol: string; timeframe: string }): void {
     const chart = cell.chart;
-    const { symbol = cell.symbol, timeframe = cell.timeframe, bars = 320 } = chart.market;
+    const { symbol = cell.symbol, timeframe = cell.timeframe } = target ?? chart.market;
+    const bars = chart.market.bars ?? 320;
     const request = { symbol, timeframe };
     const market = marketOf(chart, symbol);
     const tf = normalizeVelaTimeframe(timeframe);
@@ -710,6 +722,10 @@ export class VelaAdapter implements ChartAdapter {
     return this.canonical.active(this.getChart()).map(item => item.spec);
   }
 
+  primaryDrawingId(engineId: string): string | undefined {
+    return this.drawings.store.engineToIrId.get(engineId);
+  }
+
   getDrawings(): DrawingIR[] { return this.drawings.store.visibleForReplay(this.replay.asOfMs); }
   setDrawings(items: readonly DrawingIR[]): void { this.drawings.replace(items); }
   addDrawing(item: DrawingIR, caller: DrawingAuthor = 'owner'): string {
@@ -786,6 +802,48 @@ export class VelaAdapter implements ChartAdapter {
     })));
   }
 
+  private get comparisonsEnabled(): boolean {
+    return !!this.snapshot && !this.useInlineData && this.streamState !== 'disconnected';
+  }
+
+  private refreshCompareButton(): void {
+    const button = this.ws?.root.querySelector?.<HTMLButtonElement>('button.vela-widget-compare');
+    if (button) button.disabled = !this.comparisonsEnabled;
+  }
+
+  // Never let a restored comparison use Vela's warm cache in a bounded replay.
+  // The picker uses addCompare; undo and pooled cells can bypass the picker.
+  private guardComparisons(cell: ChartCell): void {
+    const add = cell.addCompare;
+    cell.addCompare = (symbol, placement) => {
+      if (this.comparisonsEnabled && this.ws?.cell(cell.id) === cell) add.call(cell, symbol, placement);
+    };
+    const clearIfBlocked = () => {
+      if (!this.comparisonsEnabled) this.clearComparisons([cell]);
+    };
+    clearIfBlocked();
+    cell.chart.on('indicator:added', clearIfBlocked);
+  }
+
+  clearComparisons(cells: readonly ChartCell[] = this.ws?.cells() ?? []): void {
+    for (const { chart } of cells) {
+      for (const item of chart.indicators()) if (item.nativeType === 'compare') item.remove();
+    }
+  }
+
+  // Use the cell's native comparison API so a shared axis remembers its
+  // original mode, including across renderer remounts and workspace imports.
+  private restoreComparison(
+    cell: ChartCell, symbol: string, scale: unknown, visible?: boolean, inputs?: Record<string, string | boolean | number>,
+  ): void {
+    if (!this.comparisonsEnabled) return;
+    const before = new Set(cell.chart.indicators().map(item => item.id));
+    cell.addCompare(symbol, scale === 'new-scale' || scale === 'new-pane' ? scale : 'same');
+    const added = cell.chart.indicators().find(item => item.nativeType === 'compare' && !before.has(item.id));
+    if (inputs) added?.setInputs(inputs);
+    if (visible === false) added?.setVisible(false);
+  }
+
   getGridLayout(): VelaGridLayout { return this.gridLayout; }
 
   setGridLayout(layout: VelaGridLayout): void {
@@ -796,6 +854,70 @@ export class VelaAdapter implements ChartAdapter {
     ws.setLayout(toVelaLayout(layout));
     this.gridLayout = fromVelaLayout(ws.layout.id);
     this.projectLinkedDrawings();
+  }
+
+  // Portable profiles contain configuration only. The SDK state document also
+  // contains drawings, scripts and pooled cells, so it is never exported here.
+  gridSettings(): VelaGridSettings {
+    const ws = this.getWorkspace();
+    const cells = ws.cells();
+    return {
+      active: cells.indexOf(ws.active),
+      primary: cells.findIndex(cell => cell === this.primary),
+      cells: cells.map(cell => {
+        const { chart } = cell;
+        const market = cell === this.primary ? this.meta.market : marketOf(chart, chart.market.symbol ?? cell.symbol);
+        const timeframe = cell === this.primary ? this.meta.timeframe :
+          normalizeVelaTimeframe(chart.market.timeframe ?? cell.timeframe);
+        if (!market || !timeframe) throw new Error('图格的品种或周期暂不支持保存');
+        const settings = nativeStudySettings(chart);
+        return {
+          market, timeframe, style: cell.priceStyle,
+          natives: cell === this.primary ? [] : settings.filter(item => item.type !== 'compare'),
+          comparisons: settings.flatMap(({ type, inputs, visible }) => {
+            if (type !== 'compare' || typeof inputs.symbol !== 'string') return [];
+            const other = marketOf(chart, inputs.symbol);
+            const scale = inputs.scale;
+            return other ? [{ market: other, visible, scale: scale === 'new-pane' || scale === 'new-scale' ? scale : 'same' }] : [];
+          }),
+        };
+      }),
+    };
+  }
+
+  restoreGridCells(grid: VelaGridSettings | undefined, allowed: ReadonlySet<string>, sync: VelaGridSync): void {
+    const ws = this.getWorkspace();
+    if (!grid || !this.primary) return this.setGridSync(sync);
+    const slot = ws.cells()[grid.primary];
+    if (!slot || ws.cells().length !== grid.cells.length) throw new Error('图格数量与布局不匹配');
+    // Make the primary authoritative for linked fields. Some cells may still
+    // be loading asynchronously when the native sync links are re-enabled.
+    this.setGridSync({ symbol: false, interval: false, drawings: false });
+    if (slot !== this.primary) ws.swapCells(slot.id, this.primary.id);
+    this.clearComparisons();
+    const cells = ws.cells();
+    for (const [i, cell] of cells.entries()) {
+      const { market, timeframe, style, natives, comparisons } = grid.cells[i]!;
+      cell.setPriceStyle(style);
+      if (cell !== this.primary) {
+        this.refreshCell(cell, false, {
+          symbol: formatMarketId(sync.symbol ? this.meta.market : market),
+          timeframe: toVelaTimeframe(sync.interval ? this.meta.timeframe : timeframe),
+        });
+        for (const h of cell.chart.indicators()) if (h.nativeType && !h.nativeType.startsWith('janus.')) h.remove();
+        for (const { type, inputs, visible } of natives) {
+          if (!allowed.has(type)) continue;
+          const h = cell.chart.addNativeIndicator(type, { inputs });
+          if (visible === false) h.setVisible(false);
+        }
+      }
+      for (const { market: other, scale, visible } of comparisons) {
+        this.restoreComparison(cell, formatMarketId(other), scale, visible);
+      }
+    }
+    ws.setActiveCell(this.primary.id);
+    this.setGridSync(sync);
+    ws.setActiveCell(cells[grid.active]!.id);
   }
 
   getGridSync(): VelaGridSync {
@@ -1001,10 +1123,14 @@ export class VelaAdapter implements ChartAdapter {
       this.canonical.setPriceLines(this.getChart(), this.lines);
     }
     for (const [id, settings] of native) {
-      const chart = next.cell(id)?.chart;
-      if (!chart) continue;
+      const cell = next.cell(id);
+      if (!cell) continue;
       for (const { type, inputs, visible } of settings) {
-        const handle = chart.addNativeIndicator(type, { inputs });
+        if (type === 'compare') {
+          if (typeof inputs.symbol === 'string') this.restoreComparison(cell, inputs.symbol, inputs.scale, visible, inputs);
+          continue;
+        }
+        const handle = cell.chart.addNativeIndicator(type, { inputs });
         if (!visible) handle.setVisible(false);
       }
     }
