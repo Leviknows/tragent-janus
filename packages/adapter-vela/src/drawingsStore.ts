@@ -145,7 +145,8 @@ export class DrawingSidecarStore {
   update(id: string, patch: DrawingPatch, caller: DrawingAuthor): boolean {
     const existing = this.get(id);
     if (!existing) return false;
-    if (caller !== 'owner' && (existing.meta.private || patch.meta?.private || patch.meta?.author === 'owner')) {
+    if (caller !== 'owner' && (existing.meta.author === 'owner' || existing.locked || existing.meta.tag?.startsWith('review:') ||
+        existing.meta.private || patch.meta?.private || patch.meta?.author === 'owner')) {
       privateDrawing();
     }
     const change = DrawingPatchSchema.parse(patch);
@@ -167,7 +168,9 @@ export class DrawingSidecarStore {
   }
 
   remove(id: string, caller: DrawingAuthor): boolean {
-    if (caller !== 'owner' && this.get(id)?.meta.private) privateDrawing();
+    const item = this.get(id);
+    if (caller !== 'owner' && item && (item.meta.private || item.meta.author === 'owner' ||
+        item.locked || item.meta.tag?.startsWith('review:'))) privateDrawing();
     const engineId = this.irToEngineId.get(id);
     if (engineId) this.engineToIrId.delete(engineId);
     this.irToEngineId.delete(id);

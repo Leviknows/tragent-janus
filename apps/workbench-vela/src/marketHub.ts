@@ -1,3 +1,6 @@
+import { createHistoryView, createHistoryWindow } from './marketHubHistory';
+import { createDetails } from './marketHubDetails';
+import { watchEntries, type HubFeed } from './hubFeed';
 import { createButton } from '@luxalgo/vela-ui/button';
 import { createInput } from '@luxalgo/vela-ui/input';
 import { createLineChart } from '@luxalgo/vela-ui/line-chart';
@@ -6,7 +9,7 @@ import { createToggleGroup } from '@luxalgo/vela-ui/toggle-group';
 import { createTreemap, type TreemapItem } from '@luxalgo/vela-ui/treemap';
 import { Dialog, extractBaseAsset, resolveAssetIconDataUri, resolveVenueIconDataUri } from '@tragent-janus/adapter-vela';
 import { TIMEFRAME_MS, type Bar, type MarketRef, type SymbolCatalogEntry as Entry } from '@tragent-janus/protocol';
-import { amplitude, breadth, closedPrices, dailySeries, marketRows, moveBucket, turnover, type HubFilter, type QuoteMap } from './marketHubModel';
+import { amplitude, breadth, closedPrices, dailySeries, marketRows, moveBucket, turnoverDetail, type HubFilter, type QuoteMap } from './marketHubModel';
 import { createComparison, marketLabel, maxComparisons, node, percent, shortDate, tint } from './marketHubCompare';
 import { createResearch } from './marketHubResearch';
 import './marketHub.css';
@@ -19,6 +22,9 @@ export interface MarketHubDeps {
   getActiveId(): string;
   onSelect(market: MarketRef): Promise<void>;
   getMode(): 'offline' | 'live' | 'replay' | 'disconnected';
+  discover: HubFeed['discover'];
+  getHistory: HubFeed['getHistory'];
+  getCutoff(): number | null;
   getDailyBars(market: MarketRef, extended?: boolean): Promise<readonly Bar[]>;
   notify(message: string): void;
 }
@@ -47,7 +53,10 @@ function filterSelect(label: string, options: Record<string, string>, change: ()
   return select;
 }
 
-function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () => void) {
+function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () => void,
+  popup: ReturnType<typeof createHistoryWindow>) {
+  const instruments = () => deps.getMode() === 'offline' ? deps.getCatalog() : watchEntries(deps.getCatalog(), deps.getFavorites());
+  const detached = createHistoryView(deps, popup.open);
   const root = node('div', 'mh-root');
   const dialog = new Dialog({
     title: '行情 Hub', host: deps.getHost(), className: 'janus-hub-panel', flush: true, align: 'center',
@@ -76,13 +85,14 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   const comparisons = new Set<string>();
   const allowsData = () => mode === 'live' || mode === 'offline';
   const selected = () => rows.find(item => item.marketId === chosen);
-  const compared = () => [...comparisons].flatMap(id => deps.getCatalog().filter(item => item.marketId === id));
+  const compared = () => [...comparisons].flatMap(id => instruments().filter(item => item.marketId === id));
 
   const bar = node('div', 'mh-bar');
   const pages = createToggleGroup({
     label: '行情视图', items: [
       { value: 'table', label: '行情列表' }, { value: 'map', label: '热力图' },
       { value: 'study', label: '品种研究' }, { value: 'compare', label: '收益对比' },
+      { value: 'history', label: '独立行情' },
     ],
     onValueChange: switchView,
   });
@@ -172,6 +182,11 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   chart.append(line.el, chartStatus, retry.el);
   const periods = node('div', 'mh-periods');
   const facts = node('div', 'mh-facts');
+  const details = createDetails(() => refresh());
+  const chartHistory = createButton({
+    variant: 'ghost', size: 'sm', text: 'K 线', onClick: () => switchView('history'),
+  });
+  chartHistory.el.title = '在独立行情查看多周期 K 线';
   const actions = node('div', 'mh-actions');
   const openChart = createButton({
     variant: 'secondary', text: '主图查看', icon: 'style-candles', className: 'mh-primary',
@@ -190,11 +205,11 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     variant: 'favorite', size: 'icon', label: '切换自选', pressed: false,
     onPressedChange: () => toggleStar(chosen),
   });
-  actions.append(openChart.el, compare.el, favorite.el);
-  preview.append(title, top, time, actions, chart, periods, facts);
+  actions.append(openChart.el, chartHistory.el, compare.el, favorite.el);
+  preview.append(title, top, time, actions, chart, periods, facts, details.el);
   body.append(list, heat, preview);
   const comparison = createComparison({
-    items: compared, catalog: () => deps.getCatalog(), history, retry: retryHistory, select,
+    items: compared, catalog: () => instruments(), history, retry: retryHistory, select,
     toggle(id) {
       if (comparisons.has(id)) comparisons.delete(id);
       else if (comparisons.size < maxComparisons) comparisons.add(id);
@@ -204,16 +219,22 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   const study = createResearch({
     favorites: deps.getFavorites, history: extended, update: deps.onFavoritesChange,
     retry: retryHistory, active: () => !disposed && view === 'study' && allowsData() && mode === deps.getMode(),
-    more: () => refresh(),
+    openChart: select,
     compare(ids) {
       comparisons.clear();
       ids.forEach(id => comparisons.add(id));
       switchView('compare');
     },
-    inspect(item) { chosen = item.marketId; switchView('table'); },
+    inspect(item) {
+      chosen = item.marketId;
+      details.el.open = true;
+      switchView('table');
+      details.el.querySelector('summary')?.focus({ preventScroll: true });
+      details.el.scrollIntoView({ block: 'nearest' });
+    },
   });
   const paused = node('div', 'mh-empty');
-  root.append(bar, stats, body, empty, comparison.el, study.el, paused);
+  root.append(bar, stats, body, empty, comparison.el, study.el, detached.el, paused);
 
   function toggleStar(id: string) {
     const next = new Set(deps.getFavorites());
@@ -293,15 +314,17 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   function renderMap() {
     const weighted = weightBy.values[0] === 'volume';
     const groups = new Map<string, TreemapItem[]>();
-    let count = 0;
+    let count = 0, estimates = 0;
     rows.forEach(entry => {
       const label = groupLabel(entry);
-      const weight = weighted ? turnover(getQuotes().get(entry.marketId)) : 1;
-      if (weight == null) return;
+      const amount = weighted ? turnoverDetail(getQuotes().get(entry.marketId)) : undefined;
+      const weight = weighted ? amount?.value : 1;
+      if (weight == null || weight <= 0) return;
+      if (amount?.estimated) estimates++;
       if (!groups.has(label)) groups.set(label, []);
       const symbol = extractBaseAsset(entry.marketId);
       const title = groupBy.values[0] === 'move' ? symbol + ' · ' + marketLabel(entry) : symbol;
-      groups.get(label)!.push({ id: entry.marketId, label: title, weight });
+      groups.get(label)!.push({ id: entry.marketId, label: (amount?.estimated ? '≈ ' : '') + title, weight });
       count++;
     });
     const ids = JSON.stringify([...groups]);
@@ -310,8 +333,10 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       map.setData([...groups].map(([label, children]) => ({ id: label, label, children })));
     }
     map.el.hidden = !count;
-    mapNote.textContent = (weighted ? '估算成交额 = 24h 成交量 × 最新价 · 仅有可比报价的 USDT 品种，排除按张计量的合约 · ' +
-      count + ' / ' + rows.length + ' 个' : '等面积') + (count ? ' · 点击分组放大，显示涨跌中位数' : ' · 无可用成交额');
+    const weights = '24h 成交额 · USDT · 交易所提供 ' + (count - estimates) + ' 个' +
+      (estimates ? ' · 估算 ' + estimates + ' 个（≈ 基础币成交量 × 最新价）' : '') +
+      (count < rows.length ? ' · 未计入 ' + (rows.length - count) + ' 个（非 USDT、缺量或为零）' : '');
+    mapNote.textContent = (weighted ? weights : '等面积') + (count ? ' · 点击分组放大，显示涨跌中位数' : ' · 无可用成交额');
     const item = selected();
     if (zoom && item && groupLabel(item) !== zoom) map.drillTo(null);
     map.setValues(new Map(rows.map(({ marketId }) => [marketId, getQuotes().get(marketId)?.changePercent ?? null])));
@@ -320,6 +345,8 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
 
   function previewHistory() {
     const data = history.get(chosen);
+    details.el.hidden = !allowsData();
+    details.render(extended.get(chosen));
     const end = data?.size ? Math.max(...data.keys()) : 0;
     const series = dailySeries(data ?? new Map(), end, 30);
     const ready = allowsData() && !series.gains.includes(null);
@@ -328,7 +355,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     const cutoff = end ? ' · 截至 ' + shortDate(end) + ' UTC' : '';
     chartStatus.textContent = !allowsData() ? status[mode] : ready ? '近 30 日' + cutoff :
       data === undefined ? '正在加载日线…' : data === null ? '暂时无法获取日线' : '连续日线不足 31 根' + cutoff;
-    retry.el.hidden = data !== null;
+    retry.el.hidden = data !== null && (!details.el.open || extended.get(chosen) !== null);
     periods.replaceChildren(...[7, 30, 90].map(days => {
       const metric = node('div');
       const value = node('strong');
@@ -360,18 +387,21 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     compare.setDisabled(!allowsData());
     compare.setText(comparisons.has(chosen) ? '查看对比' : comparisons.size >= maxComparisons ? '管理对比' : '加入对比');
     const unit = item.market.venue === 'okx' && item.market.marketType === 'perp' ? '张' : base;
+    const amount = turnoverDetail(quote);
     facts.replaceChildren();
     for (const [label, value] of [
       ['24h 开盘', number(quote?.open)], ['24h 最高', number(quote?.high)], ['24h 最低', number(quote?.low)],
       ['24h 成交量 · ' + unit, quote?.volume == null ? '—' : volume.format(quote.volume)],
+      ['24h 成交额 · USDT', amount ? (amount.estimated ? '估算 ≈ ' : '') + number(amount.value) : '—'],
     ] as const) facts.append(node('span', 'mh-note', label), node('span', '', value));
   }
 
   // Fetch longer histories only for explicit research or comparison, two
-  // requests at a time. A page change immediately retires the old queue.
+  // requests at a time. Leaving the view stops new requests.
   function pumpHistory() {
     if (historyTimer || disposed || !allowsData() || mode !== deps.getMode()) return;
-    const long = view === 'study' || view === 'compare';
+    if (view === 'history') return;
+    const long = view === 'study' || view === 'compare' || details.el.open;
     const targets = view === 'study' ? study.targets() : view === 'compare' ? compared() :
       rows.filter(item => item.marketId === chosen);
     for (const item of targets) {
@@ -391,7 +421,10 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
           else if (view === 'study') study.render();
           else if (chosen === id) previewHistory();
         }
-        pumpHistory();
+        // Limit long watchlists to two starts per second. The exchange's
+        // shared budget must remain available to the live chart.
+        if (!historyTimer) historyTimer = window.setTimeout(() => { historyTimer = 0; pumpHistory(); },
+          view === 'study' && mode === 'live' ? 1000 : 0);
       });
     }
   }
@@ -408,6 +441,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     extended.clear();
     loading.clear();
     clearTimeout(historyTimer);
+    historyTimer = 0;
     clearTimeout(rolloverTimer);
     if (mode !== 'live') return;
     // The feed caches daily reads for a minute. Wait out any pre-close hit,
@@ -427,18 +461,24 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   }
 
   function switchView(next: string) {
+    if (disposed || next === view) return;
+    if (view === 'history') detached.hide();
     view = next;
     pages.setValue(view);
     if (view === 'compare' && comparisons.size < 2) {
       const add = (entry?: Entry) => { if (entry && comparisons.size < 2) comparisons.add(entry.marketId); };
       add(selected());
-      add(deps.getCatalog().find(e => e.marketId === active));
+      add(instruments().find(e => e.marketId === active));
       const first = compared()[0];
-      add(deps.getCatalog().find(e => e.marketId !== first?.marketId && e.market.venue === first?.market.venue &&
+      add(instruments().find(e => e.marketId !== first?.marketId && e.market.venue === first?.market.venue &&
         e.market.marketType === first.market.marketType));
-      for (const item of deps.getCatalog()) add(item);
+      for (const item of instruments()) add(item);
     }
     refresh();
+    if (view === 'history') {
+      const entry = selected() ?? instruments().find(e => e.marketId === active) ?? instruments()[0];
+      if (entry) detached.show(entry);
+    }
   }
 
   function refresh(onlyQuotes = false) {
@@ -471,8 +511,18 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     if (!onlyQuotes) {
       badge.textContent = status[mode];
       badge.dataset.mode = mode;
-      for (const id of comparisons) if (!deps.getCatalog().some(e => e.marketId === id)) comparisons.delete(id);
+      for (const id of comparisons) if (!instruments().some(e => e.marketId === id)) comparisons.delete(id);
     }
+    detached.el.hidden = view !== 'history';
+    if (view === 'history') {
+      filters.hidden = stats.hidden = body.hidden = empty.hidden = study.el.hidden =
+        comparison.el.hidden = paused.hidden = true;
+      badge.textContent = mode === 'offline' ? status.offline : mode === 'replay'
+        ? '只读 · 截止时间受主图回放限制' : mode === 'disconnected' ? status.disconnected : '只读 · 独立周期与回放';
+      detached.sync();
+      return;
+    }
+    badge.textContent = status[mode];
     const comparing = view === 'compare';
     const studying = view === 'study';
     filters.hidden = comparing;
@@ -481,7 +531,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
     comparison.el.hidden = !comparing || !allowsData();
     paused.hidden = (!comparing && !studying) || allowsData();
     paused.textContent = status[mode];
-    const filtered = () => marketRows(deps.getCatalog(), getQuotes(), {
+    const filtered = () => marketRows(instruments(), getQuotes(), {
       query: search.input.value, venue: venue.value, type: type.value,
       favorites: scope.values[0] === 'stars' ? deps.getFavorites() : undefined,
       sort: view === 'table' ? sort : undefined,
@@ -519,7 +569,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
   }
 
   root.onkeydown = event => {
-    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || view === 'compare') return;
+    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || view === 'compare' || view === 'history') return;
     if (event.key === '/' && event.target !== search.input) {
       event.preventDefault();
       search.input.focus();
@@ -553,6 +603,8 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
       disposed = true;
       clearTimeout(historyTimer);
       clearTimeout(rolloverTimer);
+      detached.destroy();
+      chartHistory.destroy();
       comparison.destroy();
       study.destroy();
       pages.destroy();
@@ -573,6 +625,7 @@ function createView(deps: MarketHubDeps, getQuotes: () => QuoteMap, onClose: () 
 }
 
 export function createMarketHub(deps: MarketHubDeps) {
+  const popup = createHistoryWindow(deps);
   let current: ReturnType<typeof createView> | undefined;
   let quotes: QuoteMap = new Map();
   let mode = deps.getMode();
@@ -582,6 +635,7 @@ export function createMarketHub(deps: MarketHubDeps) {
     if (state !== mode || state === 'disconnected' || state === 'replay') quotes = new Map();
     if (next && (state === 'live' || state === 'offline')) quotes = next;
     mode = state;
+    popup.sync();
     current?.refresh(!!next);
   }
   function close() { current?.destroy(); current = undefined; }
@@ -589,9 +643,9 @@ export function createMarketHub(deps: MarketHubDeps) {
     open() {
       if (destroyed || current) return;
       sync();
-      current = createView(deps, () => quotes, close);
+      current = createView(deps, () => quotes, close, popup);
     },
-    destroy() { destroyed = true; close(); },
+    destroy() { destroyed = true; close(); popup.destroy(); },
     refresh() { sync(); },
     setQuotes(next: QuoteMap) { sync(next); },
   };

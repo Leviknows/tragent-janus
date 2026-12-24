@@ -3,7 +3,8 @@ import {
   type Bar, type ChartQuestion, type ChartReply, type DrawingIR, type ViewportSnapshot,
 } from '@tragent-janus/protocol';
 
-type Frame = Pick<ViewportSnapshot, 'market' | 'timeframe' | 'snapshotVersion' | 'visibleFromMs' | 'visibleToMs'>
+export type Frame = Pick<ViewportSnapshot, 'market' | 'timeframe' | 'snapshotVersion' | 'visibleFromMs' | 'visibleToMs'>
+  & Pick<ChartQuestion, 'target' | 'selectedBars' | 'insights'>
   & { asOfMs: number | null; recentBars: readonly Bar[]; drawings: DrawingIR[] };
 export function reviewFrame(view: ViewportSnapshot, bars: readonly Bar[]): Frame {
   const { market, timeframe, snapshotVersion, visibleFromMs, visibleToMs, drawings, replay } = view;
@@ -14,7 +15,7 @@ export function reviewFrame(view: ViewportSnapshot, bars: readonly Bar[]): Frame
 }
 
 function context(frame: Frame) {
-  return [formatMarketId(frame.market), frame.timeframe, frame.asOfMs].join('/');
+  return [formatMarketId(frame.market), frame.timeframe, frame.asOfMs, frame.target].join('/');
 }
 
 function fingerprint(frame: Frame, id?: string) {
@@ -31,7 +32,7 @@ function stillShared(captured: Frame, current: Frame) {
 // Freeze the data for the turn, but recheck access against the current chart. New ticks
 // and viewport movement do not invalidate the owner's original question.
 export class ChartReview {
-  private drawing?: { id: string; signature: string };
+  private readonly refs = new Map<string, string | undefined>();
   private picture?: { data: string; frame: Frame };
   private key?: string;
   private pending?: ChartQuestion;
@@ -40,7 +41,8 @@ export class ChartReview {
 
   constructor(private readonly current: () => Frame) {}
 
-  get referenceId() { return this.drawing?.id; }
+  get referenceIds() { return [...this.refs.keys()]; }
+  get referenceId() { return this.referenceIds[0]; }
   get frozenVersion() { return this.picture?.frame.snapshotVersion; }
   get screenshot() { return this.picture?.data; }
   get busy() { return this.capturing; }
@@ -49,14 +51,16 @@ export class ChartReview {
   reset() {
     this.generation++;
     this.capturing = false;
-    this.pending = this.picture = this.drawing = this.key = undefined;
+    this.refs.clear();
+    this.pending = this.picture = this.key = undefined;
   }
 
   refresh() {
     if (this.key === undefined) return true;
-    const frame = this.current();
-    if (context(frame) !== this.key ||
-        (this.drawing && fingerprint(frame, this.drawing.id) !== this.drawing.signature) ||
+    let frame: Frame;
+    try { frame = this.current(); } catch { this.reset(); return false; }
+    if (context(frame) !== this.key || Date.now() >= (this.pending?.expiresAt ?? Infinity) ||
+        this.referenceIds.some(id => fingerprint(frame, id) !== this.refs.get(id)) ||
         (this.picture && !stillShared(this.picture.frame, frame))) {
       this.reset();
       return false;
@@ -73,7 +77,12 @@ export class ChartReview {
     }
     if (id && !frame.drawings.some(d => d.id === id)) throw new Error('请选择主图中可见的公开画线');
     this.key = context(frame);
-    this.drawing = id ? { id, signature: fingerprint(frame, id) } : undefined;
+    if (!id) this.refs.clear();
+    else if (this.refs.has(id)) this.refs.delete(id);
+    else {
+      if (this.refs.size >= 12) throw new Error('每次最多引用 12 项');
+      this.refs.set(id, fingerprint(frame, id));
+    }
   }
 
   async attach(capture: () => Promise<string>) {
@@ -96,14 +105,17 @@ export class ChartReview {
     }
   }
 
-  publish(prompt: string, pine?: ChartQuestion['pine']) {
+  publish(prompt: string, pine?: ChartQuestion['pine'], insights?: ChartQuestion['insights']) {
     if (this.pending || this.capturing || !this.refresh()) throw new Error('请检查当前问题及引用');
     const frame = this.picture?.frame ?? this.current();
     const { drawings, ...frozen } = frame;
     const reference = drawings.find(d => d.id === this.referenceId);
-    if (this.drawing && !reference) throw new Error('画线未包含在截图中，请重新附加');
+    const references = drawings.filter(d => this.refs.has(d.id));
+    if (references.length !== this.refs.size) throw new Error('画线未包含在截图中，请重新附加');
     const parsed = ChartQuestionSchema.safeParse({
       ...frozen, questionId: crypto.randomUUID(), prompt, reference, screenshot: this.screenshot, pine,
+      references: references.length > 1 ? references : undefined, expiresAt: Date.now() + 900_000,
+      insights: { ...frozen.insights, ...insights },
     });
     if (!parsed.success) throw new Error('请检查问题、脚本长度和图表时间');
     this.key = context(frame);
@@ -128,6 +140,7 @@ export class ChartReview {
 
 export function checkedAttachment(attached: NonNullable<ChartQuestion['pine']>, current: ChartQuestion['pine'],
   version: string | undefined, target: string | undefined) {
-  if (attached.source !== current?.source) return;
-  return version && version === target && current.result === attached.result ? attached : { source: attached.source };
+  if (attached.source !== current?.source || attached.diagnostics !== current.diagnostics ||
+      attached.report !== current.report) return;
+  return version && version === target && current.result === attached.result ? attached : { source: attached.source, diagnostics: attached.diagnostics };
 }

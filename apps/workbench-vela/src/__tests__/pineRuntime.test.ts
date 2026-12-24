@@ -9,14 +9,14 @@ async function fixture() {
   const snapshot = await localFixture(instrument, '1h', 100);
   const listeners = new Map<string, (value: unknown) => void>();
   const emit = (name: string, value: unknown) => listeners.get(name)?.(value);
-  const handles = new Map<string, { id: string; source: string; visible: boolean; remove(): void }>();
+  const handles = new Map<string, { id: string; source: string; visible: boolean; inputValues(): object; propValues(): object; remove(): void }>();
   const chart = {
     on(event: string, fn: (event: unknown) => void) {
       listeners.set(event, fn);
       return () => listeners.delete(event);
     },
     addIndicator(source: string, { id }: { id: string }) {
-      handles.set(id, { id, source, visible: true, remove() {
+      handles.set(id, { id, source, visible: true, inputValues: () => ({}), propValues: () => ({}), remove() {
         handles.delete(id);
         emit('indicator:removed', { id });
       } });
@@ -48,6 +48,22 @@ async function fixture() {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('local Pine session', () => {
+  it('uses a one-run diagnostic grant once and drops it on success, stop or replay', async () => {
+    for (const mode of ['failed', 'complete', 'cancel', 'replay']) {
+      const { session, complete, handles, emit, snapshot } = await fixture();
+      const onCompileError = vi.fn();
+      await session.execute(example, { onCompileError });
+      const id = [...handles.keys()][0];
+      if (mode === 'complete') complete();
+      if (mode === 'cancel') session.reset();
+      if (mode === 'replay') snapshot.meta.asOfMs = 100;
+      emit('indicator:error', { id, error: new Error('line 8') });
+      emit('indicator:error', { id, error: new Error('late') });
+      expect(onCompileError).toHaveBeenCalledTimes(mode === 'failed' ? 1 : 0);
+      if (mode === 'failed') expect(onCompileError).toHaveBeenCalledWith('line 8');
+      session.reset();
+    }
+  });
   it('shares only explicitly attached, visible results matching the source and the current candle version', async () => {
     const { session, snapshot, complete, emit, load } = await fixture();
     expect(session.share(example)).toEqual({ source: example });
@@ -145,4 +161,75 @@ it('keeps secondary series requests on live charts and discards late data and mo
   await expect(delayed).rejects.toThrow('图表已切换');
   message.onModel({} as Parameters<typeof message.onModel>[0]);
   expect(onModel).not.toHaveBeenCalled();
+});
+
+describe('Pine multi-study and evidence lifecycle', () => {
+  it('overlays different studies and replaces only the selected one after success', async () => {
+    const { session, complete, handles, load, worker, emit } = await fixture();
+    await session.execute(example);
+    const first = complete();
+    await session.execute(strategyExample, { append: true });
+    const second = complete();
+    expect([...handles.keys()]).toEqual([first, second]);
+    expect(session.selected()).toBe(second);
+    expect(load).toHaveBeenCalledOnce();
+    session.select(first);
+    expect(session.selected()).toBe(first);
+    await session.execute(strategyExample);
+    emit('indicator:error', { id: [...handles.keys()].at(-1), error: new Error('Bad source') });
+    expect([...handles.keys()]).toEqual([first, second]);
+    await session.execute(example);
+    const third = complete();
+    expect([...handles.keys()]).toEqual([second, third]);
+    session.remove(third);
+    expect(session.selected()).toBe(second);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    session.remove(second);
+    expect(handles.size).toBe(0);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('caps the number of simultaneous studies and retires the whole worker on replay', async () => {
+    const { session, complete, handles, snapshot, states, worker } = await fixture();
+    for (let i = 0; i < 8; i++) {
+      await session.execute(example, { append: true });
+      complete();
+    }
+    await session.execute(example, { append: true });
+    expect(handles.size).toBe(8);
+    expect(states.at(-1)?.error).toContain('8');
+    snapshot.meta.asOfMs = snapshot.bars[38]!.closeMs;
+    session.refresh();
+    expect(handles.size).toBe(0);
+    expect(session.studies()).toEqual([]);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('does not expose diagnostics without consent or after edits and retries', async () => {
+    const { session, emit, handles, complete } = await fixture();
+    await session.execute(example);
+    emit('indicator:error', { id: [...handles.keys()][0], error: new Error('E'.repeat(4500)) });
+    expect(session.share(example)).toEqual({ source: example });
+    expect(session.share(example, true)?.diagnostics).toHaveLength(4000);
+    expect(session.share(strategyExample, true)?.diagnostics).toBeUndefined();
+    await session.execute(example);
+    complete();
+    expect(session.share(example, true)?.diagnostics).toBeUndefined();
+    session.reset();
+  });
+
+  it('does not attach stale series after changes to inputs, quotes or another study', async () => {
+    const { session, emit, states, complete } = await fixture();
+    await session.execute(example);
+    const id = complete();
+    const run = states.at(-1)!.run!;
+    const attachment = { run, text: 'history' };
+    expect(session.share(example, false, attachment)?.report).toBe('history');
+    expect(session.share(strategyExample, false, attachment)?.report).toBeUndefined();
+    emit('indicator:inputs', { id });
+    expect(session.share(example, false, attachment)?.report).toBeUndefined();
+    complete();
+    expect(session.share(example, false, attachment)?.report).toBeUndefined();
+    session.reset();
+  });
 });

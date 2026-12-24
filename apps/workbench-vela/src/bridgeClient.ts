@@ -1,5 +1,5 @@
 import {
-  BridgeQuoteEventFrameSchema, BridgeServerCommandSchema, BridgeStreamEventFrameSchema,
+  AssistantEventSchema, type AssistantEvent, BridgeQuoteEventFrameSchema, BridgeServerCommandSchema, BridgeStreamEventFrameSchema,
   formatMarketId, JanusErrorCodeSchema, JanusServiceError, SubscribeBarsRequestSchema,
   SubscribeQuotesRequestSchema, type BridgeCommandResult, type BridgeServerCommand,
   type LiveStreamEvent, type MarketQuote, type SubscribeBarsRequest, type SubscribeQuotesRequest,
@@ -18,7 +18,7 @@ export function bridgeEndpoint(bridgeUrl: string, token: string): string {
 }
 
 type Handler = (command: BridgeServerCommand) => unknown | Promise<unknown>;
-type Method = 'workbench_register' | 'get_bars' | 'get_indicators' | 'inspect_as_of'
+type Method = 'assistant_list' | 'assistant_start' | 'assistant_stop' | 'review_status' | 'release_review' | 'workbench_register' | 'get_bars' | 'get_indicators' | 'inspect_as_of'
   | 'get_mark_price' | 'get_recent_trades' | 'get_order_book' | 'get_market_analysis' | 'search_symbols' | 'subscribe_bars' | 'unsubscribe_bars'
   | 'subscribe_quotes' | 'unsubscribe_quotes';
 type Pending = {
@@ -32,6 +32,7 @@ function disconnected() {
 }
 
 export class BridgeClient {
+  onAssistant?: (event: AssistantEvent) => void;
   private socket?: WebSocket;
   private ready = false;
   private readonly pending = new Map<string, Pending>();
@@ -62,7 +63,7 @@ export class BridgeClient {
         try {
           await this.rpc('workbench_register', {
             clientId: this.clientId,
-            capabilities: ['snapshot', 'drawings', 'replay', 'capture_chart', 'marks', 'chart_questions'],
+            capabilities: ['snapshot', 'drawings', 'replay', 'capture_chart', 'marks', 'chart_questions', 'review_guard'],
           });
           if (socket !== this.socket) throw disconnected();
           this.ready = true;
@@ -86,6 +87,12 @@ export class BridgeClient {
         if (this.socket !== socket || typeof data !== 'string') return;
         let frame;
         try { frame = JSON.parse(data); } catch { return; }
+        if (frame?.type === 'workbench_detached') { this.disconnect(); return; }
+        if (frame?.type === 'assistant_event') {
+          const parsed = AssistantEventSchema.safeParse(frame);
+          if (parsed.success) this.onAssistant?.(parsed.data);
+          return;
+        }
         if (frame?.type === 'stream_event') {
           const parsed = BridgeStreamEventFrameSchema.safeParse(frame);
           if (parsed.success) this.barListeners.get(parsed.data.subscriptionId)?.(parsed.data.event);

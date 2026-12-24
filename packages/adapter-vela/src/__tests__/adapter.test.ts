@@ -158,6 +158,8 @@ describe('DrawingSidecarStore', () => {
       () => store.add({ ...own, id: secret.id }, caller),
       () => store.add(sketch('spoof'), caller),
       () => store.add({ ...own, meta: { ...own.meta, private: true } }, caller),
+      () => store.update(visible.id, { text: 'changed' }, caller),
+      () => store.remove(visible.id, caller),
       () => store.update(visible.id, { meta: { private: true } }, caller),
       () => store.update(visible.id, { meta: { author: 'owner' } }, caller),
     ]) {
@@ -175,6 +177,7 @@ describe('DrawingSidecarStore', () => {
     store.add(item, caller);
     expect(store.get(item.id)?.meta.untrustedText).toBe(true);
     const original = sketch('public');
+    original.meta.author = caller;
     original.meta.asOfMs = 50;
     store.add(original);
     store.update(original.id, {

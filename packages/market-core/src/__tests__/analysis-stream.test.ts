@@ -499,11 +499,12 @@ describe('quote polling', () => {
       if (url.includes('okx')) {
         return Response.json({ code: '0', data: [{
           last: '9', open24h: '10', high24h: '12', low24h: '8', vol24h: '3', ts: String(start),
+          volCcy24h: url.includes('SWAP') ? '0.03' : '28.30',
         }] });
       }
       return Response.json({
         lastPrice: '11', openPrice: '10', highPrice: '12', lowPrice: '9', priceChange: '1',
-        priceChangePercent: '10', volume: '5.5', closeTime: start,
+        priceChangePercent: '10', volume: '5.5', quoteVolume: '58.25', closeTime: start,
       });
     });
     const core = createMarketCore({ fetchImpl, quotePollMs: 1_000 });
@@ -522,6 +523,9 @@ describe('quote polling', () => {
     expect(onQuotes).toHaveBeenCalledOnce();
     const quotes = onQuotes.mock.calls[0]![0];
     expect(quotes.map((q) => q.marketId)).toEqual(list.map(formatMarketId));
+    expect(quotes.map(({ baseVolume, quoteVolume }) => [baseVolume, quoteVolume])).toEqual([
+      [5.5, 58.25], [5.5, 58.25], [3, 28.3], [0.03, undefined],
+    ]);
     for (const quote of quotes) {
       MarketQuoteSchema.parse(quote);
       expect(quote).toMatchObject(quote.market.venue === 'okx'
@@ -537,6 +541,21 @@ describe('quote polling', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(12);
     expect(onQuotes).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
+    await core.close();
+  });
+
+  it('keeps zero turnover, omits invalid amounts, and rejects mismatched ticker symbols', async () => {
+    const fetchImpl = vi.fn(async (url: string) => Response.json({
+      symbol: url.includes('WRONG') ? 'ETHUSDT' : new URL(url).searchParams.get('symbol'),
+      lastPrice: '10', volume: '4', quoteVolume: url.includes('ZERO') ? '0' : '-1',
+    }));
+    const core = createMarketCore({ fetchImpl });
+    const onQuotes = vi.fn<(_quotes: MarketQuote[]) => void>();
+    const stop = core.subscribeQuotes(['ZEROUSDT', 'NEGUSDT', 'WRONGUSDT'].map(symbol => ({ ...binance, symbol })), onQuotes);
+    await vi.advanceTimersByTimeAsync(0);
+    const batch = onQuotes.mock.calls[0]![0];
+    expect(batch.map(q => [q.market.symbol, q.quoteVolume])).toEqual([['ZEROUSDT', 0], ['NEGUSDT', undefined]]);
+    stop();
     await core.close();
   });
 

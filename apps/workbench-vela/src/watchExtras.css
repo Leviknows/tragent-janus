@@ -1,0 +1,39 @@
+.janus-watchlist-panel :is(.janus-wl-settings, .janus-wl-session) {
+  padding: 5px 4px;
+  font-size: 11px;
+  border-block-end: 1px solid var(--janus-line);
+  color: var(--janus-secondary);
+}
+.janus-watchlist-panel summary { cursor: pointer; line-height: 1.5; }
+.janus-watchlist-panel summary:hover { color: var(--janus-action); }
+.janus-wl-settings > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 5px;
+  margin-top: 6px;
+  align-items: center;
+}
+.janus-wl-settings select {
+  min-width: 0;
+  background: var(--janus-raised);
+  color: var(--janus-fg);
+  border: 1px solid var(--janus-line);
+  border-radius: 5px;
+  padding: 5px 1px;
+  font: inherit;
+}
+.janus-wl-settings label { display: flex; align-items: center; }
+.janus-wl-session > div { padding: 5px 0; line-height: 1.6; }
+.janus-wl-session progress { width: 100%; height: 5px; display: block; margin-block: 5px; accent-color: var(--janus-action); }
+.janus-watchlist-panel :is(.janus-wl-price, .janus-wl-chg, .janus-wl-name, .janus-wl-tag, summary) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.janus-watchlist-panel :is(.janus-wl-price, strong).is-up { color: var(--janus-up); }
+.janus-watchlist-panel :is(.janus-wl-price, strong).is-down { color: var(--janus-down); }
+.janus-watchlist-panel .janus-wl-name { display: block; }
+.janus-watchlist-panel .janus-wl-list { flex: 1; }
+.janus-watchlist-panel.is-compact .janus-wl-row { padding-block: 3px; }
+.janus-watchlist-panel.is-compact .janus-wl-tag { font-size: 10px; line-height: 1; }
+.janus-watchlist-panel :is(.janus-wl-undo, .janus-wl-restore) { color: var(--janus-action); padding: 4px; }

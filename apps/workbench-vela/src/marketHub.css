@@ -339,3 +339,42 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.mh-distribution {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+.mh-root .mh-band, .mh-root .mh-chip {
+  color: var(--vela-fg);
+  background: var(--vela-hover);
+  border: 1px solid transparent;
+  border-radius: var(--vela-radius-sm);
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 7px;
+}
+.mh-root .mh-band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  background: linear-gradient(to right, color-mix(in srgb, currentColor 13%, transparent) var(--mh-fraction, 0%), var(--vela-hover) 0%);
+}
+.mh-root .mh-band:disabled { cursor: default; opacity: .6; }
+.mh-root .mh-band[aria-pressed=true], .mh-root .mh-band:enabled:hover, .mh-root .mh-chip:hover {
+  border-color: currentColor;
+}
+@container market-hub (max-width: 730px) {
+  .mh-distribution { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .mh-root .mh-band { font-size: 11px; padding: 4px; }
+}
+.mh-instrument { border-top: 1px solid var(--line); padding-block: 10px; }
+.mh-instrument summary { cursor: pointer; color: var(--brand); font-weight: 550; }
+.mh-instrument .mh-facts { border: none; padding-block: 5px 10px; }
+.mh-instrument meter { display: block; width: 100%; height: 14px; }
+.mh-instrument table { width: 100%; margin-top: 15px; font-size: 12px; text-align: right; }
+.mh-instrument :is(th,td) { padding-block: 4px; white-space: nowrap; }
+.mh-instrument :is(th,td):first-child { text-align: left; }
+.mh-instrument th { color: var(--muted); font-weight: 500; }
+.mh-actions { flex-wrap: wrap; }

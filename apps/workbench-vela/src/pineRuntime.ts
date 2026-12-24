@@ -1,3 +1,4 @@
+import { collectReport, type Inputs, type ReportOptions, type RunEvidence } from './pineReport';
 import { formatMarketId } from '@tragent-janus/protocol';
 import type { ScriptingEngine, Vela, VelaAdapter } from '@tragent-janus/adapter-vela';
 
@@ -9,8 +10,10 @@ plot(ta.ema(close, length), title="EMA", color=color.orange, linewidth=2)`;
 
 export const strategyExample = `//@version=6
 strategy("Janus MA Cross", overlay=true, initial_capital=1000000)
-fast = ta.sma(close, 10)
-slow = ta.sma(close, 30)
+fastLength = input.int(10, "Fast", minval=1)
+slowLength = input.int(30, "Slow", minval=1)
+fast = ta.sma(close, fastLength)
+slow = ta.sma(close, slowLength)
 plot(fast, title="Fast", color=color.teal)
 plot(slow, title="Slow", color=color.orange)
 if ta.crossover(fast, slow)
@@ -102,6 +105,8 @@ export function guardedEngine(engine: WorkerEngine, current: () => boolean, live
   };
 }
 
+type Study = { id: string; source: string; title: string; run?: PineRun; version?: string };
+type RunOptions = { onCompileError?: (message: string) => void; append?: boolean; title?: string; inputs?: Inputs; props?: Inputs };
 export interface PineStatus {
   busy: boolean;
   mounted: boolean;
@@ -115,30 +120,32 @@ export function createPineSession(adapter: Target, changed: (state: PineStatus) 
   let context: string | null = null;
   let worker: WorkerEngine | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: { id: string; source: string; version?: string } | undefined;
-  let active: { id: string; source: string; run?: PineRun; version?: string } | undefined;
+  let pending: (Study & Pick<RunOptions, 'onCompileError'> & { replace?: string }) | undefined;
+  const mounted = new Map<string, Study>();
+  let active: Study | undefined;
   let off: (() => void)[] = [];
+  let failure: { source: string; message: string } | undefined;
 
-  function publish(error?: string) {
-    changed({ busy: !!pending, mounted: !!active, run: active?.run, error });
+  function publish() {
+    changed({ busy: !!pending, mounted: !!active, run: active?.run, error: failure?.message });
   }
 
-  function reset(error?: string) {
+  function reset() {
     generation++;
     clearTimeout(timer);
     for (const stop of off.splice(0)) stop();
     const previous = chart;
     chart = undefined;
-    const removeIds = [pending?.id, active?.id];
-    pending = undefined;
-    active = undefined;
+    const removeIds = new Set([...mounted.keys(), pending?.id]);
+    mounted.clear();
+    pending = active = failure = undefined;
     context = null;
     try {
-      for (const handle of previous?.indicators() ?? []) if (removeIds.includes(handle.id)) handle.remove();
+      for (const handle of previous?.indicators() ?? []) if (removeIds.has(handle.id)) handle.remove();
     } finally {
       worker?.terminate();
       worker = undefined;
-      publish(error);
+      publish();
     }
   }
 
@@ -146,22 +153,35 @@ export function createPineSession(adapter: Target, changed: (state: PineStatus) 
     if (chart && (context !== pineContext(adapter) || chart !== adapter.getChart())) reset();
   }
 
-  async function execute(source: string) {
+  function fail(source: string, error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    clearTimeout(timer);
+    const id = pending?.id;
+    pending = undefined;
+    if (!mounted.size) reset();
+    else if (id) chart?.indicators().find(handle => handle.id === id)?.remove();
+    failure = { message, source };
+    publish();
+  }
+
+  async function execute(source: string, options: RunOptions = {}) {
     if (pending) return;
+    refresh();
     const next = pineContext(adapter);
-    if (!next) return publish('请等待主图加载完成，回放期间暂停 Pine。');
-    if (!source.trim() || source.length > maxSource) return publish('请输入 1 至 32,000 个字符的脚本。');
+    if (!next) return fail(source, '请等待主图加载完成，回放期间暂停 Pine。');
+    if (options.append && mounted.size >= 8) return fail(source, '最多同时挂载 8 个脚本。');
+    if (!source.trim() || source.length > maxSource) return fail(source, '请输入 1 至 32,000 个字符的脚本。');
     const [version, declaration] = source.split('\n').map(line => line.trim())
       .filter(line => line && (!line.startsWith('//') || line.startsWith('//@version=')));
     if (!/^\/\/@version=\s*[56]$/.test(version ?? '') || !/^(?:indicator|strategy)\s*\(/.test(declaration ?? '')) {
-      return publish('请使用 Pine Script v5 或 v6 的 indicator() 或 strategy() 脚本。');
+      return fail(source, '请使用 Pine Script v5 或 v6 的 indicator() 或 strategy() 脚本。');
     }
-    refresh();
     const id = 'local-pine-' + crypto.randomUUID();
     const target = adapter.getChart();
     context = next;
     chart = target;
-    pending = { id, source };
+    failure = undefined;
+    pending = { id, source, onCompileError: options.onCompileError, replace: options.append ? undefined : active?.id, title: options.title || '' };
     const current = ++generation;
     const valid = () => {
       if (generation !== current) return false;
@@ -170,7 +190,10 @@ export function createPineSession(adapter: Target, changed: (state: PineStatus) 
     };
     publish();
     timer = setTimeout(() => {
-      if (valid()) reset('脚本运行超时，已终止计算。请简化脚本。');
+      if (!valid()) return;
+      // All local studies use one worker. A stalled worker cannot keep the other studies alive.
+      reset();
+      fail(source, '脚本运行超时，已终止计算。请简化脚本。');
     }, 20_000);
     try {
       await adapter.whenReady();
@@ -186,76 +209,118 @@ export function createPineSession(adapter: Target, changed: (state: PineStatus) 
             if (pending?.id === run.id) {
               // Commit a replacement only after its first successful run.
               clearTimeout(timer);
-              const old = active;
+              const old = pending.replace;
+              delete pending.onCompileError;
               active = pending;
+              active.title ||= run.title;
+              mounted.set(active.id, active);
               pending = undefined;
-              if (old) target.indicators().find(handle => handle.id === old.id)?.remove();
+              if (old) {
+                mounted.delete(old);
+                target.indicators().find(handle => handle.id === old)?.remove();
+              }
             }
-            if (active?.id !== run.id) return;
-            active.run = run;
-
-            publish();
+            const item = mounted.get(run.id);
+            if (!item) return;
+            item.run = run;
+            if (active === item) publish();
           }),
           target.on('indicator:removed', event => {
             if (pending?.id === event.id) {
               clearTimeout(timer);
               pending = undefined;
-            } else if (active?.id === event.id) active = undefined;
-            else return;
+            } else if (!mounted.delete(event.id)) return;
+            if (active?.id === event.id) active = [...mounted.values()].at(-1);
             if (!active && !pending) reset();
             else publish();
           }),
           target.on('indicator:visibility', event => {
-            if (active?.id !== event.id || event.visible) return;
-            active.run = undefined;
-            publish();
+            if (!event.visible) invalidate(event.id);
           }),
-          target.on('indicator:inputs', event => {
-            if (active?.id !== event.id) return;
-            active.run = undefined;
-            publish();
-          }),
+          target.on('indicator:inputs', event => invalidate(event.id)),
           target.on('indicator:error', event => {
-            if (pending?.id === event.id) fail(event.error);
-            else if (active?.id === event.id) {
-              active.run = undefined;
-              publish(event.error.message);
+            if (pending?.id === event.id) {
+              const { source, onCompileError } = pending;
+              const valid = currentTarget();
+              fail(source, event.error);
+              const message = diagnostic(source);
+              if (valid && message) onCompileError?.(message);
+            } else if (mounted.has(event.id)) {
+              if (active?.id === event.id) failure = { source: active.source, message: event.error.message };
+              invalidate(event.id);
             }
           }),
         ];
       }
-      // Own the listeners so removing a script during compilation can cancel everything.
       // A worker result has a bar timestamp, but no tick version. Bind once
       // before dispatch, never relabel a late result with a newer snapshot.
       pending.version = adapter.getCurrentSnapshot()?.meta.snapshotVersion;
-      target.addIndicator(source, { id, language: 'pine' });
+      target.addIndicator(source, { id, language: 'pine', inputs: options.inputs, props: options.props });
     } catch (error) {
-      if (valid()) fail(error);
+      if (valid()) fail(source, error);
     }
   }
 
-  function fail(error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!active) return reset(message);
-    clearTimeout(timer);
-    const id = pending?.id;
-    pending = undefined;
-    chart?.indicators().find(handle => handle.id === id)?.remove();
-    publish(message);
+  function invalidate(id: string) {
+    const item = mounted.get(id);
+    if (!item) return;
+    item.run = undefined;
+    if (active === item) publish();
   }
 
-  function share(source: string) {
+  function select(id: string) {
+    const study = mounted.get(id);
+    if (!study || pending) return;
+    active = study;
+    failure = undefined;
+    publish();
+  }
+
+  function remove(id = active?.id) {
+    if (!pending && id && mounted.has(id)) chart?.indicators().find(item => item.id === id)?.remove();
+  }
+
+  function handle() {
+    return chart?.indicators().find(item => item.id === active?.id);
+  }
+
+  function evidence(source: string): RunEvidence | undefined {
     refresh();
-    if (!source.trim() || source.length > maxSource) return;
     const run = active?.run;
     const snapshot = adapter.getCurrentSnapshot();
     const last = snapshot?.bars.at(-1);
-    if (!pending && run && run.complete && run.time === last?.openMs && active?.source === source &&
-        active.version === snapshot?.meta.snapshotVersion &&
-        chart?.indicators().some(h => h.id === run.id && h.visible && h.source === source)) {
-      return { source, result: summarize(run) };
+    const h = handle();
+    if (!pending && run?.complete && run.time === last?.openMs && active?.source === source &&
+        active.version && active.version === snapshot?.meta.snapshotVersion && h?.visible && h.source === source) {
+      return { run, version: active.version, inputs: h.inputValues(), props: h.propValues() };
     }
-    return { source };
   }
-  return { execute, reset, refresh, share };
+
+  function diagnostic(source: string) {
+    return failure?.source === source ? failure.message.slice(0, 4000) : undefined;
+  }
+
+  async function report(source: string, options: ReportOptions) {
+    const data = evidence(source);
+    if (!data) throw new Error('请在当前行情重新运行脚本再分享明细');
+    const text = await collectReport(data, options, () => evidence(source)?.run === data.run);
+    return { run: data.run, text };
+  }
+
+  function share(source: string, diagnosticAllowed = false, attachment?: { run: PineRun; text: string }) {
+    if (!source.trim() || source.length > maxSource) return;
+    const data = evidence(source);
+    const diagnostics = diagnosticAllowed && diagnostic(source);
+    const report = data && attachment && data.run === attachment.run ? attachment.text : undefined;
+    return {
+      source,
+      ...(data && { result: summarize(data.run) }),
+      ...(diagnostics && { diagnostics }),
+      ...(report && { report }),
+    };
+  }
+  return {
+    execute, reset, refresh, share, select, remove, handle, evidence, diagnostic, report,
+    studies: () => [...mounted.values()], selected: () => active?.id,
+  };
 }

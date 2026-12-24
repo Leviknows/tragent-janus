@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  ChartQuestionResultSchema, ChartReplySchema, ChartReplyAckSchema,
+  ChartQuestionResultSchema, ChartReplySchema, ChartReplyAckSchema, TurnStateSchema, ProposalSchema, type ChartQuestion,
   BridgeCommandResultSchema,
   CanonicalIndicatorRequestSchema,
   CaptureChartRequestSchema,
@@ -44,6 +44,8 @@ export interface WorkbenchHub extends WorkbenchController {
   attachClient(clientId: string, send: (msg: string) => void, capabilities?: readonly string[]): void;
   detachClient(clientId: string): void;
   handleCommandResult(raw: unknown): boolean;
+  reviewLocked(): boolean;
+  releaseReview(): void;
 }
 
 interface WorkbenchClient {
@@ -101,6 +103,52 @@ export function createWorkbenchHub({
 }: WorkbenchHubOptions): WorkbenchHub {
   let client: WorkbenchClient | undefined;
   const pending = new Map<string, PendingCommand>();
+  // An MCP request has no implicit conversation ID. A client that fetched a
+  // review must not silently revert to legacy writes after withdrawal/reconnect.
+  type ReviewIdentity = Pick<ChartQuestion, 'questionId'|'expiresAt'|'asOfMs'|'target'|'snapshotVersion'>;
+  let binding: { client: WorkbenchClient; question: ReviewIdentity; answered: boolean } | undefined;
+  function blocked(): never {
+    throw new JanusServiceError('PRIVACY_VIOLATION', 'Review target changed, expired or requires owner approval', 403);
+  }
+  const guarded = (c: WorkbenchClient) => c.capabilities.includes('review_guard');
+  function checkBinding(target: WorkbenchClient, id: string) {
+    if (!binding || binding.client !== target || binding.answered || binding.question.questionId !== id ||
+        (binding.question.expiresAt ?? 0) <= now()) blocked();
+    return binding;
+  }
+  async function readScope(target: WorkbenchClient, completed?: string) {
+    const state = TurnStateSchema.parse(await dispatch(target, 'get_review_state', completed && binding ?
+      { completed, questionId: binding.question.questionId } : {}));
+    if (client !== target) blocked();
+    if (binding) {
+      const { question } = checkBinding(target, state.questionId ?? '');
+      if (state.target !== question.target || state.asOfMs !== question.asOfMs ||
+          state.snapshotVersion !== question.snapshotVersion || state.expiresAt !== question.expiresAt) blocked();
+    }
+    return state;
+  }
+
+  async function guardRead(input: unknown, method: string) {
+    const target = client;
+    if (binding && binding.client !== target) blocked();
+    if (!target || !guarded(target)) return async () => {};
+    const before = await readScope(target);
+    const cutoff = before.asOfMs;
+    if (cutoff !== null) {
+      const req = z.object({ snapshotVersion: z.string().optional(), asOfMs: z.number().optional() }).parse(input);
+      if (!['get_snapshot', 'get_bars', 'get_indicators', 'get_market_analysis', 'inspect_as_of'].includes(method)) blocked();
+      if (req.snapshotVersion && ['get_snapshot', 'get_indicators', 'get_market_analysis'].includes(method)) {
+        const cached = await marketCore.getSnapshot(req.snapshotVersion);
+        if (!cached || cached.meta.asOfMs === null || cached.meta.asOfMs > cutoff ||
+            cached.bars.some(b => !b.closed || b.closeMs > cutoff)) blocked();
+      } else if (req.asOfMs === undefined || req.asOfMs > cutoff) blocked();
+    }
+    return async () => {
+      const after = await readScope(target, method);
+      if (before.target !== after.target || before.asOfMs !== after.asOfMs ||
+          before.questionId !== after.questionId) blocked();
+    };
+  }
 
   function connectedClient() {
     if (!client) throw workbenchDisconnected();
@@ -127,6 +175,8 @@ export function createWorkbenchHub({
   function dispatch(target: WorkbenchClient, command: BridgeCommandName, payload: unknown) {
     // A reconnect during a market fetch must never redirect a write to a new chart.
     if (target !== client) throw workbenchDisconnected();
+    if (binding && ['apply_market_snapshot', 'draw', 'update_drawing', 'remove_drawing', 'set_marks',
+        'capture_chart', 'get_viewport_snapshot'].includes(command)) blocked();
     const commandId = randomUUID();
     const text = JSON.stringify({ type: 'command', commandId, command, payload } satisfies BridgeServerCommand);
     return new Promise<unknown>((resolve, reject) => {
@@ -156,6 +206,7 @@ export function createWorkbenchHub({
   async function applySnapshot(
     target: WorkbenchClient, settings: Required<SetMarketRequest>, asOfMs: number | null,
   ) {
+    if (binding) blocked();
     const { snapshot, indicators } = asOfMs === null
       ? await loadLive(settings)
       : await marketCore.inspectAsOf({ ...settings, asOfMs });
@@ -173,6 +224,8 @@ export function createWorkbenchHub({
     const { viewport } = response;
     const { market, timeframe, replay, snapshotVersion } = viewport;
     viewport.drawings = filterDrawingsForReplay(filterDrawingsForAgent(viewport.drawings), replay.asOfMs);
+    if (guarded(target)) viewport.drawings = viewport.drawings.filter(d => d.visible);
+    if (!req.includeInsights) delete response.insights;
     if (req.includeBars) {
       const cached = await marketCore.getSnapshot(snapshotVersion);
       if (cached) response.bars = cached.bars;
@@ -209,6 +262,9 @@ export function createWorkbenchHub({
 
   return {
     isConnected: () => client !== undefined,
+    guardRead,
+    reviewLocked: () => !!binding,
+    releaseReview() { binding = undefined; },
 
     attachClient(clientId, send, capabilities = []) {
       if (client) disconnect();
@@ -239,12 +295,24 @@ export function createWorkbenchHub({
     getViewportSnapshot,
 
     async getChartQuestion() {
-      return ChartQuestionResultSchema.parse(await dispatch(collaborationClient(), 'get_chart_question', {}));
+      const target = collaborationClient();
+      const result = ChartQuestionResultSchema.parse(await dispatch(target, 'get_chart_question', {}));
+      if (target !== client) blocked();
+      const { question } = result;
+      if (question && guarded(target)) {
+        if (!question.target || !question.expiresAt || question.expiresAt <= now()) blocked();
+        const { questionId, expiresAt, asOfMs, target: key, snapshotVersion } = question;
+        binding = { client: target, question: { questionId, expiresAt, asOfMs, target: key, snapshotVersion }, answered: false };
+      }
+      return result;
     },
 
     async replyToChartQuestion(input) {
       const req = ChartReplySchema.parse(input);
-      const result = ChartReplyAckSchema.parse(await dispatch(collaborationClient(), 'reply_to_chart_question', req));
+      const target = collaborationClient();
+      const turn = guarded(target) ? checkBinding(target, req.questionId) : undefined;
+      const result = ChartReplyAckSchema.parse(await dispatch(target, 'reply_to_chart_question', req));
+      if (turn) turn.answered = true;
       if (req.questionId !== result.questionId) throw new JanusServiceError('UPSTREAM_ERROR', 'Mismatched question ID', 502);
       return result;
     },
@@ -275,7 +343,14 @@ export function createWorkbenchHub({
 
     async draw(input) {
       const target = connectedClient();
-      const { id, author, style, tag, ...fields } = DrawRequestSchema.parse(input);
+      const { id, author, style, tag, questionId, ...fields } = DrawRequestSchema.parse(input);
+      if (questionId) {
+        checkBinding(target, questionId);
+        const proposal = ProposalSchema.parse({ kind: fields.kind, anchors: fields.anchors, text: fields.text });
+        const staged = DrawingIRSchema.parse(await dispatch(target, 'stage_review_drawing', { questionId, proposal }));
+        assertPublicDrawing(staged);
+        return staged;
+      }
       const timestamp = now();
       const drawing = DrawingIRSchema.parse({
         ...fields,

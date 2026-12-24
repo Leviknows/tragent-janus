@@ -58,3 +58,19 @@ export function mountCode(host: HTMLElement, source: string, change: (s: string)
     destroy() { view.destroy(); },
   };
 }
+
+// CodeMirror owns highlighting, inline deleted chunks and viewport virtualization.
+// No editor commands are registered on the proposal itself.
+export async function mountDiff(host: HTMLElement, original: string, proposed: string) {
+  const { unifiedMergeView } = await import('@codemirror/merge');
+  const view = new EditorView({
+    parent: host, doc: proposed,
+    extensions: [
+      lineNumbers(), pine, syntaxHighlighting(colors),
+      EditorState.readOnly.of(true), EditorView.editable.of(false),
+      EditorView.contentAttributes.of({ 'aria-label': '脚本改动预览', tabindex: '0' }),
+      unifiedMergeView({ original, mergeControls: false, diffConfig: { scanLimit: 500, timeout: 150 } }),
+    ],
+  });
+  return () => view.destroy();
+}

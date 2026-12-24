@@ -16,7 +16,7 @@ import {
 } from '@tragent-janus/protocol';
 import type { z } from 'zod';
 import { computeMarketAnalysis } from './analysis.js';
-import { searchSymbols } from './catalog.js';
+import { createListedSearch, searchSymbols } from './catalog.js';
 import { createExchangeClient, type ExchangeOptions } from './exchanges.js';
 import { prepareCanonicalIndicators } from './indicators.js';
 import { SnapshotCache, buildBarSnapshot } from './snapshot.js';
@@ -39,6 +39,7 @@ function validate<T>(schema: z.ZodType<T>, input: unknown): T {
 export function createMarketCore(options: MarketCoreOptions = {}): Required<MarketCoreService> {
   const now = options.now ?? Date.now;
   const exchange = createExchangeClient(options);
+  const listed = createListedSearch(exchange.fetchDirectory, now);
   const cache = new SnapshotCache(options.maxSnapshots);
   const pending = new Map<string, Promise<BarSnapshot>>();
   const streams = createMarketStreams({ ...options, now, cache, getBars, fetchQuote: exchange.fetchQuote });
@@ -122,7 +123,12 @@ export function createMarketCore(options: MarketCoreOptions = {}): Required<Mark
       return computeMarketAnalysis(snapshot, req);
     },
     async searchSymbols(input) {
-      return searchSymbols(validate(SearchSymbolsRequestSchema, input === undefined ? {} : input));
+      ensureOpen();
+      const req = validate(SearchSymbolsRequestSchema, input === undefined ? {} : input);
+      if (!req.listed) return searchSymbols(req);
+      const entries = await listed(req);
+      ensureOpen();
+      return entries;
     },
     subscribeBars(input, onEvent) {
       ensureOpen();

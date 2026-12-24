@@ -1,4 +1,4 @@
-import type { ChartQuestion, ChartReply } from './chartQuestion.js';
+import { InsightSchema, type ChartQuestion, type ChartReply } from './chartQuestion.js';
 import { z } from 'zod';
 import {
   BarSchema,
@@ -23,14 +23,20 @@ import { CanonicalIndicatorRequestSchema, JanusErrorCodeSchema } from './service
 
 export const GetViewportSnapshotRequestSchema = z.object({
   includeBars: z.boolean().default(true),
+  includeInsights: z.boolean().optional(),
 });
 export type GetViewportSnapshotRequest = z.infer<typeof GetViewportSnapshotRequestSchema>;
 
 export const ViewportSnapshotResponseSchema = z.object({
   viewport: ViewportSnapshotSchema,
+  insights: InsightSchema.optional(),
   bars: z.array(BarSchema).optional(),
   priceLines: z.array(PriceLineOverlaySchema),
   marks: z.array(EventMarkOverlaySchema),
+}).refine(({ viewport, insights }) => {
+  const cutoff = viewport.replay.asOfMs;
+  return cutoff === null || !insights || (!insights.native && !insights.depth && !insights.footprint &&
+    [...insights.tpo?.bars ?? [], ...insights.frames?.flatMap(f => f.bars) ?? []].every(b => b.closed && b.closeMs <= cutoff));
 });
 export type ViewportSnapshotResponse = z.infer<typeof ViewportSnapshotResponseSchema>;
 
@@ -67,6 +73,7 @@ export const SetMarketResponseSchema = z.object({
 export type SetMarketResponse = z.infer<typeof SetMarketResponseSchema>;
 
 export const DrawRequestSchema = z.object({
+  questionId: z.uuid().optional(),
   id: z.string().min(1).max(128).optional(),
   kind: DrawingKindSchema,
   engineType: z.string().min(1).max(64).optional(),
@@ -143,6 +150,8 @@ export const BridgeCommandNameSchema = z.enum([
   'set_marks',
   'get_viewport_snapshot',
   'capture_chart',
+  'get_review_state',
+  'stage_review_drawing',
   'get_chart_question',
   'reply_to_chart_question',
 ]);
@@ -178,6 +187,7 @@ export type BridgeCommandResult = z.infer<typeof BridgeCommandResultSchema>;
 
 export interface WorkbenchController {
   isConnected(): boolean;
+  guardRead?(params: unknown, method: string): Promise<() => Promise<void>>;
   getChartQuestion(): Promise<{ question: ChartQuestion | null }>;
   replyToChartQuestion(reply: ChartReply): Promise<{ questionId: string; delivered: true }>;
   getViewportSnapshot(req: GetViewportSnapshotRequest): Promise<ViewportSnapshotResponse>;

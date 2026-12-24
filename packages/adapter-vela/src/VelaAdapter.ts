@@ -722,6 +722,13 @@ export class VelaAdapter implements ChartAdapter {
     return this.canonical.active(this.getChart()).map(item => item.spec);
   }
 
+  primaryDrawingPrice(id: string, at: number): number | undefined {
+    const engineId = this.drawings.store.irToEngineId.get(id);
+    if (!engineId) return;
+    const value = this.getChart().drawings.valueAt(engineId, at);
+    return value != null && Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+
   primaryDrawingId(engineId: string): string | undefined {
     return this.drawings.store.engineToIrId.get(engineId);
   }

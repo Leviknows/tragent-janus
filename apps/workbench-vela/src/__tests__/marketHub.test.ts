@@ -7,7 +7,7 @@ import { createHubFeed, type MarketMode } from '../hubFeed';
 import { localFixture } from '../localFixture';
 import {
   amplitude, breadth, closedPrices, columnIds, correlation, dailySeries, equalWeightFiveDays, marketRows, moveBucket,
-  periodDays, ranks, readColumns, researchMetrics, turnover,
+  periodDays, ranks, readColumns, researchMetrics, turnover, turnoverDetail,
 } from '../marketHubModel';
 
 const ids = ['BINANCE:BTCUSDT', 'BINANCE_PERP:BTCUSDT', 'OKX:BTC-USDT', 'OKX_PERP:BTC-USDT-SWAP', 'OKX:ETH-USDT'];
@@ -86,6 +86,20 @@ describe('aligned UTC comparison', () => {
 });
 
 describe('research metrics', () => {
+  it('prefers reported turnover including zero and labels base-volume estimates on USDT swaps', () => {
+    for (const id of ids.slice(0, 3)) {
+      const quote = { ...quotes.get(id)!, volume: 100, baseVolume: 100, quoteVolume: 9100.42 };
+      expect(turnoverDetail(quote)).toEqual({ value: 9100.42, estimated: false });
+      expect(turnoverDetail({ ...quote, quoteVolume: 0 })).toEqual({ value: 0, estimated: false });
+      expect(turnoverDetail({ ...quote, quoteVolume: undefined })).toEqual({ value: 100 * quote.last, estimated: true });
+    }
+    const swap = { ...quotes.get(ids[3]!)!, volume: 2000, baseVolume: 4 };
+    expect(turnoverDetail(swap)).toEqual({ value: 4 * swap.last, estimated: true });
+    expect(turnoverDetail({ ...swap, baseVolume: undefined })).toBeUndefined();
+    expect(turnoverDetail({ ...swap, baseVolume: Infinity })).toBeUndefined();
+    expect(turnoverDetail({ ...swap, quoteVolume: 99, market: parseMarketId('OKX_PERP:BTC-USD-SWAP') })).toBeUndefined();
+  });
+
   it('weights only comparable USDT turnover, without interpreting swap contracts as base assets', () => {
     const withVolume = (i: number) => ({ ...quotes.get(ids[i]!)!, volume: 10 });
     expect(turnover(withVolume(0))).toBeCloseTo(1014);

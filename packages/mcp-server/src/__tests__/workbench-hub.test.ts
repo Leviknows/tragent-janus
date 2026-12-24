@@ -149,7 +149,9 @@ describe('M2 workbench over MCP and the loopback bridge', () => {
     const old = await connect();
     const first = call('set_marks');
     await nextCommand(old, 'set_marks');
+    const detached = once(old, 'message');
     const current = await connect();
+    expect(JSON.parse(String((await detached)[0]))).toEqual({ type: 'workbench_detached' });
     expectError(await first, 'WORKBENCH_DISCONNECTED');
     const second = call('set_marks');
     const frame = await nextCommand(current, 'set_marks');
@@ -490,6 +492,92 @@ describe('chart questions over MCP and the bridge', () => {
       const result = await read;
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).not.toContain('secret drawing');
+    }
+  });
+});
+
+describe('owner-scoped review tools', () => {
+  const id = 'a89e9fbc-975d-45fa-9a64-4ca61f080ca1';
+  const target = '1x1/c1/BINANCE:BTCUSDT/1m/live';
+  const question = { questionId: id, prompt: 'review', target, expiresAt: now() + 60_000,
+    market: query.market, timeframe: query.timeframe, snapshotVersion: 'a'.repeat(64),
+    asOfMs: null, visibleFromMs: start, visibleToMs: now(), recentBars: [] };
+  const blocked = 'PRIVACY_VIOLATION';
+  it('requires an actual read and the correct turn and keeps the guard through reply and reconnect', async () => {
+    const { connect, call } = await setup();
+    const caps = ['chart_questions','review_guard'];
+    const ws = await connect('vela', caps);
+    const proposed = { kind: 'horizontal_line', anchors: sketch.anchors };
+    expectError(await call('draw', { ...proposed, questionId: id }), blocked);
+    const read = call('get_chart_question');
+    ack(ws, await nextCommand(ws, 'get_chart_question'), { question });
+    expect((await read).isError).toBeFalsy();
+    for (const [tool, args] of [
+      ['draw', proposed], ['set_marks', {}], ['remove_drawing', { id: 'x' }],
+      ['update_drawing', { id: 'x', patch: { visible: false } }], ['exit_replay', {}],
+      ['capture_chart', {}], ['set_market', query],
+    ] as const) expectError(await call(tool, args), blocked);
+    const staging = call('draw', { ...proposed, questionId: id });
+    const frame = await nextCommand(ws, 'stage_review_drawing');
+    expect(frame.payload).toEqual({ questionId: id, proposal: proposed });
+    ack(ws, frame, { ...sketch, meta: { ...sketch.meta, author: 'agent' } });
+    expect((await staging).isError).toBeFalsy();
+    const answer = call('reply_to_chart_question', { questionId: id, message: 'Done', proposals: [proposed] });
+    ack(ws, await nextCommand(ws, 'reply_to_chart_question'), { delivered: true, questionId: id });
+    expect((await answer).isError).toBeFalsy();
+    expectError(await call('draw', { ...proposed, questionId: id }), blocked);
+    await connect('vela', caps);
+    expectError(await call('draw', proposed), blocked);
+    expectError(await call('draw', { ...proposed, questionId: id }), blocked);
+  });
+  it('keeps the guard through page replacement and lets only the latest workbench release it', async () => {
+    const { connect, call, hub } = await setup();
+    const caps = ['chart_questions','review_guard'];
+    const old = await connect('one', caps);
+    const read = call('get_chart_question');
+    ack(old, await nextCommand(old, 'get_chart_question'), { question });
+    await read;
+    expect(hub.reviewLocked()).toBe(true);
+    const notice = once(old, 'message');
+    const active = await connect('two', caps);
+    await notice;
+    async function rpc(ws: WebSocket, method: string) {
+      const reply = once(ws, 'message');
+      ws.send(JSON.stringify({ id: 3, method, params:{} }));
+      return JSON.parse(String((await reply)[0]));
+    }
+    expect((await rpc(old,'release_review')).ok).toBe(false);
+    expect((await rpc(active,'review_status')).result).toBe(true);
+    expect((await rpc(active,'release_review')).ok).toBe(true);
+    expect(hub.reviewLocked()).toBe(false);
+    expectError(await call('draw', { questionId:id, kind:'horizontal_line', anchors:sketch.anchors }), blocked);
+    const count = call('set_marks',{});
+    ack(active, await nextCommand(active, 'set_marks'), {priceLineCount:0,markCount:0});
+    expect((await count).isError).toBeFalsy();
+  });
+  it('enforces the replay cutoff across live, analysis and cached reads, and discards a late result', async () => {
+    const { connect, call, marketCore } = await setup();
+    const ws = await connect('vela', ['review_guard']);
+    const live = await marketCore.getBars({ ...query, asOfMs: null, includeUnclosed: true });
+    const state = { target, asOfMs: start + 10 * minute, questionId: null, expiresAt: null, snapshotVersion: null };
+    const history = await marketCore.getBars({ ...query, asOfMs: state.asOfMs, includeUnclosed: false });
+    for (const [tool, args] of [
+      ['get_bars', { ...query, snapshotVersion: history.meta.snapshotVersion }],
+      ['inspect_as_of', { ...query, asOfMs: now(), snapshotVersion: history.meta.snapshotVersion }],
+      ['get_bars', query], ['get_indicators', query], ['get_market_analysis', query],
+      ['get_snapshot', { snapshotVersion: live.meta.snapshotVersion }],
+      ['inspect_as_of', { ...query, asOfMs: now() }],
+    ] as const) {
+      const request = call(tool, args);
+      ack(ws, await nextCommand(ws, 'get_review_state'), state);
+      expectError(await request, blocked);
+    }
+    for (const changed of [false, true]) {
+      const request = call('get_bars', { ...query, asOfMs: state.asOfMs, includeUnclosed: false });
+      ack(ws, await nextCommand(ws, 'get_review_state'), state);
+      ack(ws, await nextCommand(ws, 'get_review_state'), changed ? { ...state, target: 'different' } : state);
+      if (changed) expectError(await request, blocked);
+      else expect((await request).isError).toBeFalsy();
     }
   });
 });

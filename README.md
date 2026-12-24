@@ -175,11 +175,13 @@ The agent reads your notes and the time and price coordinates of your drawings w
 
 ### Ask from Vela
 
-Select a public drawing and choose **问 AI**, or open **图表问答** in the sidebar. Write a question, optionally attach a chart image or Pine source, then choose **发布给 MCP**. Choose **复制请求** and paste the request into your paired AI client. The client reads the question and posts its answer back to the chart. [See the workflow and privacy controls](./docs/vela-collaboration.md).
+Select **问 AI** on one or more visible drawings. In **图表问答**, add a candle range, other timeframes, an image or Pine results. Publish to your paired MCP client or [configure direct chat](./docs/vela-collaboration.md) with Codex, Claude Code or a compatible local model. Review proposed annotations on the chart, approve changes to your own lines individually and undo a group later.
+
+Open [研究与跟踪](./docs/vela-research.md) to scan the watchlist across three timeframes, generate a daily summary or track a thesis and its invalidation conditions. You can authorize one automatic follow-up when a rule fires.
 
 ### Run a Pine script in Vela
 
-Open **Pine 编辑器** to edit scripts and save local versions. For execution, first review the [extension requirements and limits](./docs/pine.md), then run `pnpm pine:install` once from the repository root. Choose the EMA example or the simulated moving-average strategy and press **运行**. You decide whether to load and run any draft proposed by your agent.
+Open **Pine 编辑器** to edit scripts and save local versions. For execution, first review the [extension requirements and limits](./docs/pine.md), then run `pnpm pine:install` once from the repository root. Choose the EMA example or the simulated moving-average strategy and press **运行**. Compare drafts side by side, roll back changes, mount multiple studies and inspect historical plots or simulated trades. You decide which results to share and when to run code.
 
 ## Shared features
 
@@ -193,14 +195,14 @@ Open **Pine 编辑器** to edit scripts and save local versions. For execution, 
 
 | Vela control | What you can do |
 |---|---|
-| 行情 Hub | Filter research columns, inspect volume and 52-week ranges, edit favorites in batches and explore grouped heatmaps. Compare up to four listings over periods from seven days to a year, including year to date. |
-| 品种搜索 | Enter a complete pair such as `NEARUSDT`. Bridge search returns candidates. A successful candle read adds a new pair to the recent list. |
+| 行情 Hub | Apply multiple filters across your watchlist, inspect volume and 52-week ranges, drill into distributions, edit favorites in batches and open an independent chart with its own UTC cutoff. Compare up to four listings over periods from seven days to a year, including year to date. |
+| 品种搜索 | Choose **上市目录** to load available USDT spot and perpetual listings from Binance and OKX, or enter a pair such as `NEARUSDT`. Bridge search returns candidates. A successful candle read adds a new pair to the recent list. |
 | 画线归属与隔离 | Search Vela tools by name, star favorites, manage privacy and ask about a specific public drawing. |
-| 价格提醒 | Create a level or project a line from its current anchors. Choose the last price, bid/ask midpoint or perpetual mark price. Enable browser notifications if desired. Alerts are local, one-shot and sample-based. A gap over 15 seconds resets the crossing baseline. |
+| 价格提醒 | Right-click the main price axis or select a line to create an alert. Inspect triggered alerts in the local history. Choose the last price, bid/ask midpoint or perpetual mark price. Enable browser notifications if desired. Alerts are local, one-shot and sample-based. A gap over 15 seconds resets the crossing baseline. |
 | 盘口深度 | Inspect 5, 10 or 20 levels per side, the spread, cumulative sizes and a ladder. Click a level to copy its price. |
 | 逐笔成交与足迹 | View the latest 25, 50 or 100 public trades and their volume by price, aggressor delta and point of control. This rolling sample can omit trades between polls. |
 | TPO 价格分布 | Explore 12, 24 or 48 closed bars in 12, 20 or 32 price bins. Each bar contributes one visit to each bin in its high-low range. Select a letter to inspect that period. |
-| 工作区 | Save per-cell markets, comparisons, indicators, layouts, sync settings and appearance. Import and export JSON presets. Drawings and scripts stay separate. |
+| 工作区 | Save per-cell markets, comparisons, indicators, layout ratios, time zone, favorites, drawing preferences, panels and appearance. Import and export JSON presets. Drawings and scripts stay separate. |
 | 回放 | Rewind or select a UTC cutoff, step by one bar or play at 0.5× to 4×. Every step waits for a bounded snapshot. |
 
 The mobile bar includes the Hub. The **更多** menu contains the panels and replay settings. Only connected sessions use exchange quotes, depth, public trades and price alerts. Replay pauses those feeds and hides live comparisons. The Hub labels synthetic demo prices explicitly. See [Vela data boundaries](./ARCHITECTURE.md#vela-market-tools) for details.
@@ -214,17 +216,17 @@ The mobile bar includes the Hub. The **更多** menu contains the panels and rep
 | | `get_indicators` | Compute canonical indicators (`sma`, `ema`, `vegas`, `rsi`, `macd`, `boll`, `atr`, `vwap`) |
 | | `inspect_as_of` | Inspect closed bars & canonical indicators at an `asOfMs` cutoff |
 | | `get_market_analysis` | Headless SMC & 64 candlestick pattern analysis (`FVG`, `OB`, `divergence`, `SVP`) |
-| | `get_viewport_snapshot` | Read bars, indicators, marks and non-private chart annotations, including text and time/price coordinates |
+| | `get_viewport_snapshot` | Read bars, indicators, marks and public annotations. Vela omits hidden drawings and accepts `includeInsights` for native readouts, TPO and live order flow |
 | | `capture_chart` | Capture a crisp 2× DPR PNG/WebP chart image (hides private owner sketches) |
 | | `get_chart_question` | Read one pending Vela question and its frozen context, including any explicit attachments |
 | **Write (8)** | `set_market` | Switch workbench market, timeframe, and canonical indicators |
 | | `draw` | Add trendlines, price levels, rectangles or notes as `agent` or `mcp` drawings (`untrustedText: true`) |
-| | `update_drawing` | Incrementally patch a public drawing (blocks private owner drawings) |
-| | `remove_drawing` | Remove a public drawing by ID |
+| | `update_drawing` | Patch an editable drawing. Vela protects owner and review drawings |
+| | `remove_drawing` | Remove an editable drawing by ID |
 | | `set_marks` | Push external `priceLines` (`entry`/`stop_loss`/`take_profit`) and event `marks` |
 | | `replay_to` | Enter hard anti-lookahead replay at `asOfMs` |
 | | `exit_replay` | Exit replay and resume live streaming |
-| | `reply_to_chart_question` | Reply to a pending Vela question by ID, optionally including a Pine draft for review |
+| | `reply_to_chart_question` | Reply by ID with optional drawing proposals, owner edits or a Pine draft for review |
 
 ## Monorepo Layout
 

@@ -5,10 +5,11 @@ import type { MarketMode } from './hubFeed';
 import { createAlertSources, projectLine, sources } from './alertSources';
 import type { BridgeClient } from './bridgeClient';
 import {
-  alertTarget, alertSchema, crossed, readList, profileFileSchema, studyTemplateSchema, workspaceSchema,
+  alertEvent, alertEventSchema, alertTarget, alertSchema, crossed, readList, profileFileSchema, studyTemplateSchema, workspaceSchema,
   type StudyTemplate, type PriceAlert, type WorkspacePreset,
 } from './localTools';
 import { appearanceSchema, previewAppearance, type Appearance } from './appearance';
+import { capturePreferences, setupWorkspaceExtras } from './workspaceExtras';
 import './toolPanels.css';
 
 type Notice = (text: string) => void;
@@ -59,17 +60,25 @@ const directions = { up: '上穿', down: '下穿', both: '双向穿越' };
 export function createAlerts(deps: {
   adapter: VelaAdapter; bridge: BridgeClient;
   getMarket(): MarketRef; getMode(): MarketMode; getQuotes(): ReadonlyMap<string, MarketQuote>;
-  select(market: MarketRef): void; notify: Notice; onChange(): void;
+  select(market: MarketRef): void; notify: Notice; onChange(): void; onTrigger?(alert: PriceAlert): void;
 }) {
   const key = 'janus:vela-alerts:v1';
   const alerts = readList(key, alertSchema, 50);
+  const historyKey = 'janus:vela-alert-history:v1';
+  const history = readList(historyKey, alertEventSchema, 100);
+  const historyPane = node('details', '', 'jt-history');
+  const historyHeader = node('summary');
+  const events = node('div');
+  historyPane.append(historyHeader, events);
+  const readPrice = (id: string, at: number) => deps.adapter.primaryDrawingPrice(id, at);
   const { root, form, heading, note, input, submit, row, list } = section();
+  note.after(historyPane);
   const direction = createToggleGroup({
     label: '触发方向', defaultValue: 'up', size: 'sm', fill: true,
     items: Object.entries(directions).map(([value, label]) => ({ value, label })),
   });
   const feed = createAlertSources(deps.bridge, check);
-  let selected: { id: string; signature: string; line: NonNullable<PriceAlert['line']> } | undefined;
+  let selected: { private: boolean; id: string; signature: string; line: NonNullable<PriceAlert['line']> } | undefined;
   const source = node('select');
   source.setAttribute('aria-label', '提醒价格来源');
   for (const [id, label] of Object.entries(sources)) source.add(new Option(label, id));
@@ -90,12 +99,12 @@ export function createAlerts(deps: {
     input.value = '';
     if (!id || deps.getMode() !== 'live') return;
     const drawing = deps.adapter.getDrawings().find(d => d.id === id);
-    const projected = drawing && projectLine(drawing, Date.now());
+    const projected = drawing && projectLine(drawing, Date.now(), readPrice);
     if (!drawing || !projected) return deps.notify('无法取得主图画线的当前价格');
     const { line, target } = projected;
     pick.value = id;
     input.value = String(target);
-    selected = { id, line, signature: JSON.stringify(drawing) };
+    selected = { private: drawing.meta.private, id, line, signature: JSON.stringify(drawing) };
     how.textContent = line.slope ? '按当前斜率延伸，创建后不会跟随改线。' : '按画线价格创建，后续改线不会改变提醒。';
     how.hidden = false;
   }
@@ -122,6 +131,14 @@ export function createAlerts(deps: {
   input.placeholder = '目标价格';
   input.setAttribute('aria-label', '目标价格');
   submit.textContent = '添加提醒';
+  const extras = setupWorkspaceExtras({
+    adapter: deps.adapter, live: () => deps.getMode() === 'live', notify: deps.notify,
+    price(value) {
+      clearLine();
+      input.value = String(value);
+      input.focus();
+    },
+  });
   let marketId = '';
   function currentQuote() {
     return deps.getMode() === 'live' ? deps.getQuotes().get(marketId) : undefined;
@@ -137,6 +154,7 @@ export function createAlerts(deps: {
     refresh();
   }
   function refresh() {
+    extras.bind();
     const mode = deps.getMode();
     const live = mode === 'live';
     const id = formatMarketId(deps.getMarket());
@@ -151,7 +169,7 @@ export function createAlerts(deps: {
     permission.hidden = !('Notification' in window) || Notification.permission === 'granted' || !live;
     pick.replaceChildren(new Option('固定价格或选取主图画线', ''));
     if (live) for (const drawing of deps.adapter.getDrawings()) {
-      const projected = projectLine(drawing, Date.now());
+      const projected = projectLine(drawing, Date.now(), readPrice);
       if (!projected) continue;
       const desc = (drawing.text || (projected.line.slope ? '趋势线' : '水平线')).slice(0, 32);
       pick.add(new Option(desc + ' · ' + prices.format(projected.target), drawing.id));
@@ -166,6 +184,24 @@ export function createAlerts(deps: {
     note.textContent = live ? '仅在本页连接期间监测，按相邻报价判断穿越。每条提醒触发一次。'
       : replay ? '回放期间停止监测，隐藏提醒记录。' : '连接本机桥后可按实时报价监测价格穿越。';
     list.replaceChildren();
+    historyPane.hidden = replay || !history.length;
+    historyHeader.textContent = replay ? '' : '触发记录 · ' + history.length;
+    events.replaceChildren();
+    if (!replay && history.length) {
+      for (const entry of history) {
+        const card = node('div');
+        card.append(node('strong', formatMarketId(entry.market) + ' · ' + directions[entry.direction] + ' ' + prices.format(entry.threshold)),
+          node('div', sources[entry.source] + ' ' + prices.format(entry.observed) + ' · ' + new Date(entry.at).toLocaleString()),
+          node('div', entry.memo));
+        events.append(card);
+      }
+      events.append(button('清空记录', () => {
+        if (!confirm('清空本地触发记录？提醒规则将保留。')) return;
+        history.length = 0;
+        save(historyKey, history, deps.notify);
+        refresh();
+      }));
+    }
     if (replay) return;
     if (!alerts.length) list.append(node('p', '暂无价格提醒', 'muted-note'));
     for (const alert of alerts) {
@@ -205,14 +241,15 @@ export function createAlerts(deps: {
     if (deps.getMode() !== 'live') return;
     if (!currentQuote()) return deps.notify('请等待该品种的实时报价');
     if (alerts.length >= 50) return deps.notify('最多保存 50 条，请先清理旧提醒');
-    if (selected && selected.signature !== JSON.stringify(deps.adapter.getDrawings().find(d => d.id === selected?.id))) {
+    if (selected && (selected.signature !== JSON.stringify(deps.adapter.getDrawings().find(d => d.id === selected?.id))
+        || readPrice(selected.id, Date.now()) == null)) {
       clearLine();
       input.value = '';
       refresh();
       return deps.notify('画线已变化，请重新选择');
     }
     const parsed = alertSchema.safeParse({
-      memo: memo.value.trim(), source: source.value, line: selected?.line,
+      memo: memo.value.trim(), source: source.value, line: selected?.line, private: selected?.private,
       market: deps.getMarket(), target: input.valueAsNumber, direction: direction.values[0],
       status: 'active', created: Date.now(),
     });
@@ -241,7 +278,11 @@ export function createAlerts(deps: {
       fired.push(alert);
     }
     if (fired.length) {
+      history.unshift(...fired.map(alertEvent));
+      history.splice(100);
+      save(historyKey, history, deps.notify);
       persist();
+      for (const alert of fired) if (!alert.private) deps.onTrigger?.(structuredClone(alert));
       const message = after.marketId + ' · ' + sources[kind] + ' · ' + fired.map(a =>
         directions[a.direction] + ' ' + prices.format(alertTarget(a, after.timeMs))).join('、');
       deps.notify(message);
@@ -251,7 +292,7 @@ export function createAlerts(deps: {
     } else if (!before && alerts.some(a => formatMarketId(a.market) === after.marketId)) refresh();
   }
   return {
-    root, refresh, onQuote, fromLine, destroy: () => { feed.reset(); direction.destroy(); },
+    root, refresh, onQuote, fromLine, destroy: () => { extras.destroy(); feed.reset(); direction.destroy(); },
     activeMarkets: () => alerts.filter(a => a.status === 'active').map(a => a.market),
   };
 }
@@ -338,7 +379,43 @@ export function createWorkspaces(deps: {
   };
   const settings = button('图表设置', () => adapter.getChart().renderer.openSettings());
   settings.className = 'jt-import';
-  note.after(file, load, settings);
+  const sample = node('div', '', 'jt-live-sample');
+  const preview = node('div');
+  const colors = node('div', '', 'jt-colors');
+  const buttons = new Map<'upColor' | 'downColor' | 'background', HTMLInputElement>();
+  for (const [key, label] of [['upColor', '上涨'], ['downColor', '下跌'], ['background', '背景']] as const) {
+    const group = node('label', label);
+    const swatch = node('input');
+    swatch.type = 'color';
+    swatch.setAttribute('aria-label', label + '颜色');
+    swatch.oninput = () => {
+      if (retired || kind() !== 'appearance' || !root.checkVisibility()) return;
+      const value = swatch.value;
+      adapter.getChart().renderer.applyConfig(key === 'background'
+        ? { layout: { background: value } } : { candles: key === 'upColor'
+          ? { upColor: value, wickUpColor: value, borderUpColor: value }
+          : { downColor: value, wickDownColor: value, borderDownColor: value } });
+      showSample();
+    };
+    buttons.set(key, swatch);
+    group.append(swatch);
+    colors.append(group);
+  }
+  let observing: ReturnType<VelaAdapter['getChart']> | undefined;
+  let unobserve: (() => void) | undefined;
+  function showSample() {
+    if (retired || kind() !== 'appearance') return;
+    const parsed = appearanceSchema.shape.config.safeParse(adapter.getChart().renderer.getConfig());
+    if (!parsed.success) return;
+    const config = parsed.data;
+    for (const [key, input] of buttons) {
+      const value = key === 'background' ? config.layout.background : config.candles[key];
+      if (value.match(/^#[a-f0-9]{6}$/i)) input.value = value;
+    }
+    preview.replaceChildren(previewAppearance({name: '当前设置', theme: adapter.getThemePreset(), config}));
+  }
+  sample.append(preview, colors);
+  note.after(sample, file, load, settings);
 
   function refresh() {
     if (retired) return;
@@ -346,10 +423,16 @@ export function createWorkspaces(deps: {
     heading.textContent = meta ? [formatMarketId(meta.market), meta.timeframe, velaLayoutLabel(adapter.getGridLayout())].join(' · ') : '等待主图';
     input.placeholder = label() + '名称';
     input.setAttribute('aria-label', input.placeholder);
-    settings.hidden = kind() !== 'appearance';
+    sample.hidden = settings.hidden = kind() !== 'appearance';
+    if (observing !== adapter.getChart()) {
+      unobserve?.();
+      observing = adapter.getChart();
+      unobserve = observing.renderer.onConfigChanged(showSample);
+    }
+    showSample();
     note.textContent = kind() === 'appearance' ? '实时调整图表设置后，保存主题和主图的配色、网格与价格标签。下方为模拟配色示例。'
       : kind() === 'studies' ? '替换当前主图的指标组合，保留品种、周期、对比和布局。Pine 脚本独立管理。'
-      : '保存每格品种、周期、图表样式、指标和焦点。绘图与脚本不导出。仅实时模式恢复品种对比。';
+      : '保存每格的品种、周期、样式、指标、焦点，以及时区、图格比例、常用工具和侧栏设置。绘图与脚本不导出。仅实时模式恢复品种对比。';
     submit.disabled = !meta || loading;
     load.disabled = loading;
     list.replaceChildren();
@@ -418,12 +501,12 @@ export function createWorkspaces(deps: {
       });
       store(kind() === 'studies' ? studies : workspaceSchema.parse({
         ...studies, market: meta.market, timeframe: meta.timeframe, layout: adapter.getGridLayout(),
-        sync: adapter.getGridSync(), theme: adapter.getThemePreset(), grid: adapter.gridSettings(),
+        sync: adapter.getGridSync(), theme: adapter.getThemePreset(), grid: adapter.gridSettings(), preferences: capturePreferences(adapter),
       }));
     } catch { notify('当前配置无法保存，请检查图格、指标与参数'); }
   };
   return {
     root, refresh,
-    destroy() { retired = true; tabs.destroy(); },
+    destroy() { retired = true; unobserve?.(); tabs.destroy(); },
   };
 }

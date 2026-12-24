@@ -58,7 +58,7 @@ export function createCommandHandler(
       case 'draw': {
         if (payload && typeof payload === 'object' && 'meta' in payload) {
           const incoming = DrawingIRSchema.parse(payload);
-          if (incoming.meta.author === 'owner' || incoming.meta.private) denyOwner();
+          if (incoming.meta.author === 'owner' || incoming.meta.private || incoming.meta.tag?.startsWith('review:')) denyOwner();
           const item: DrawingIR = {
             ...incoming,
             meta: {
@@ -76,13 +76,17 @@ export function createCommandHandler(
           denyOwner();
         }
         const req = DrawRequestSchema.parse(payload);
+        if (req.tag?.startsWith('review:') || req.questionId) denyOwner();
         const item = drawing(req, adapter.getReplayState().asOfMs);
         adapter.addDrawing(item, req.author);
         return item;
       }
       case 'update_drawing': {
         const { id, patch, caller } = UpdateDrawingRequestSchema.parse(payload);
-        if (caller === 'owner') denyOwner();
+        const original = adapter.getDrawings().find(item => item.id === id);
+        if (caller === 'owner' || !original || original.meta.author === 'owner' || original.meta.private ||
+            original.locked || original.meta.tag?.startsWith('review:')) denyOwner();
+        if (patch.meta) denyOwner();
         if (!adapter.updateDrawingAs(id, patch, caller)) {
           throw new JanusServiceError('NOT_FOUND', 'Drawing not found', 404);
         }
@@ -92,7 +96,9 @@ export function createCommandHandler(
       }
       case 'remove_drawing': {
         const { id, caller } = RemoveDrawingRequestSchema.parse(payload);
-        if (caller === 'owner') denyOwner();
+        const original = adapter.getDrawings().find(item => item.id === id);
+        if (caller === 'owner' || !original || original.meta.author === 'owner' || original.meta.private ||
+            original.locked || original.meta.tag?.startsWith('review:')) denyOwner();
         return { id, removed: adapter.removeDrawingAs(id, caller) };
       }
       case 'set_marks': {
@@ -105,7 +111,7 @@ export function createCommandHandler(
         const { includeBars } = GetViewportSnapshotRequestSchema.parse(payload ?? {});
         const viewport = adapter.getViewportSnapshot();
         return {
-          viewport: { ...viewport, drawings: filterDrawingsForAgent(viewport.drawings) },
+          viewport: { ...viewport, drawings: filterDrawingsForAgent(viewport.drawings).filter(d => d.visible) },
           ...(includeBars ? { bars: adapter.getDisplayedBars() } : {}),
           priceLines: adapter.getPriceLines(), marks: adapter.getDisplayedMarks(),
         } satisfies ViewportSnapshotResponse;

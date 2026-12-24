@@ -1,3 +1,4 @@
+import { assistantChannel, configuredProviders } from './assistant.js';
 import { once } from 'node:events';
 import {
   createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse,
@@ -97,6 +98,7 @@ async function routeHttp(req: IncomingMessage, core: MarketCoreService, token: s
       return readMarket(core, 'search_symbols', {
         query: query.get('q') ?? query.get('query') ?? undefined,
         venue: query.get('venue') ?? undefined,
+        listed: query.get('listed') === 'true' ? true : undefined,
         marketType: query.get('marketType') ?? undefined,
         limit: query.has('limit') ? Number(query.get('limit')) : undefined,
       });
@@ -134,12 +136,17 @@ const MessageSchema = z.object({
 interface WorkbenchConnection {
   hub: WorkbenchHub;
   socket?: WebSocket;
+  cancelAssistant?: () => void;
 }
 
 function handleSocket(ws: WebSocket, core: MarketCoreService, workbench?: WorkbenchConnection) {
   const handleStream = createStreamRelay(ws, core);
+  const assistant = assistantChannel(event => {
+    if (ws.readyState === WebSocket.OPEN && workbench?.socket === ws) ws.send(JSON.stringify(event));
+  });
   let clientId: string | undefined;
   ws.on('close', () => {
+    assistant.cancel();
     // A reconnect may reuse the same clientId before the old socket closes.
     if (workbench?.socket === ws && clientId) {
       workbench.socket = undefined;
@@ -166,9 +173,24 @@ function handleSocket(ws: WebSocket, core: MarketCoreService, workbench?: Workbe
         workbench.hub.attachClient(params.clientId, text => {
           if (ws.readyState === WebSocket.OPEN) ws.send(text);
         }, params.capabilities);
+        workbench.cancelAssistant?.();
+        if (workbench.socket && workbench.socket !== ws && workbench.socket.readyState === WebSocket.OPEN) {
+          workbench.socket.send(JSON.stringify({ type: 'workbench_detached' }));
+        }
         workbench.socket = ws;
+        workbench.cancelAssistant = assistant.cancel;
         clientId = params.clientId;
         result = { registered: true, clientId };
+      } else if (['assistant_list','assistant_start','assistant_stop','release_review','review_status'].includes(message.method)) {
+        if (!workbench || workbench.socket !== ws || !clientId) throw workbenchDisconnected();
+        if (message.method === 'assistant_list') result = [...configuredProviders().keys()];
+        else if (message.method === 'review_status') result = workbench.hub.reviewLocked();
+        else if (message.method === 'assistant_start') result = assistant.start(message.params);
+        else {
+          if (message.method === 'release_review') workbench.hub.releaseReview();
+          else assistant.cancel();
+          result = { ok: true };
+        }
       } else if (message.method === 'ping') {
         result = { pong: true };
       } else {

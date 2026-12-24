@@ -1,10 +1,12 @@
+import { createContextMenu } from '@luxalgo/vela-ui/context-menu';
 import { createButton } from '@luxalgo/vela-ui/button';
 import { createDataTable, type DataTableColumn } from '@luxalgo/vela-ui/data-table';
 import { createSparkline } from '@luxalgo/vela-ui/sparkline';
 import type { Bar, SymbolCatalogEntry as Entry } from '@tragent-janus/protocol';
 import { marketLabel, maxComparisons, node, percent, tint } from './marketHubCompare';
 import {
-  columnIds, equalWeightFiveDays, readColumns, researchColumns, researchMetrics, researchPageSize, type ResearchField,
+  columnIds, equalWeightFiveDays, readColumns, researchColumns, researchMetrics, bandOf, distribution, moveBands, withinBounds,
+  type ResearchField, type NumericField, type ResearchBounds,
 } from './marketHubModel';
 
 interface ResearchDeps {
@@ -12,7 +14,7 @@ interface ResearchDeps {
   update(next: Set<string>): void;
   compare(ids: string[]): void;
   inspect(entry: Entry): void;
-  more(): void;
+  openChart(entry: Entry): void;
   retry(): void;
   active(): boolean;
   history: ReadonlyMap<string, readonly Bar[] | null>;
@@ -37,7 +39,11 @@ export function createResearch(deps: ResearchDeps) {
     return handle;
   };
   let rows: Entry[] = [];
-  let index = 0;
+  const ranges: ResearchBounds = new Map();
+  const chips = node('div', 'mh-study-bar');
+  const histogram = node('div', 'mh-distribution');
+  const samples = new WeakMap<readonly Bar[], { end: number; stats: ReturnType<typeof researchMetrics> }>();
+  let band = -1;
   let order = [...columnIds];
   let undo: { ids: string[]; remove: boolean } | undefined;
   let anchor = '';
@@ -55,27 +61,62 @@ export function createResearch(deps: ResearchDeps) {
     input.type = 'number';
     input.step = 'any';
     input.setAttribute('aria-label', name);
-    input.oninput = render;
+    input.oninput = () => {
+      if (!deps.active()) return;
+      const field = metric.value as NumericField;
+      const lo = min.value === '' ? null : min.valueAsNumber;
+      const hi = max.value === '' ? null : max.valueAsNumber;
+      if (lo == null && hi == null) ranges.delete(field);
+      else ranges.set(field, [lo, hi]);
+      render();
+    };
     return input;
   };
   const min = bound('最小值'), max = bound('最大值');
   const unit = node('span', 'mh-note');
-  metric.onchange = () => { min.value = max.value = ''; render(); };
-  const reset = action('清除筛选', () => { min.value = max.value = ''; render(); });
+  function syncRange() {
+    const [lo, hi] = ranges.get(metric.value as NumericField) ?? [null, null];
+    min.value = lo == null ? '' : String(lo);
+    max.value = hi == null ? '' : String(hi);
+    unit.textContent = metric.value === 'ratio' ? '×' : '%';
+  }
+  metric.onchange = syncRange;
+  syncRange();
+  const reset = action('清除筛选', () => { ranges.clear(); band = -1; syncRange(); render(); });
+  function showFilters() {
+    chips.replaceChildren();
+    for (const [key, [lo, hi]] of ranges) {
+      const remove = node('button', 'mh-chip', researchColumns[key] + ' ' + (lo ?? '−∞') +
+        ' 至 ' + (hi ?? '∞') + (key === 'ratio' ? '×' : '%') + ' ×');
+      remove.setAttribute('aria-label', '移除筛选 ' + researchColumns[key]);
+      if (lo != null && hi != null && lo > hi) remove.textContent = researchColumns[key] + ' 最小值不能超过最大值 ×';
+      remove.onclick = () => { if (deps.active() && chips.contains(remove)) { ranges.delete(key); syncRange(); render(); } };
+      chips.append(remove);
+    }
+    chips.hidden = !ranges.size;
+    reset.setDisabled(!ranges.size && band < 0);
+  }
+  const bandButtons = moveBands.map((label, i) => {
+    const item = node('button', 'mh-band');
+    const size = node('strong');
+    item.append(node('span', '', label), size);
+    item.dataset.tone = i < 3 ? 'down' : i > 3 ? 'up' : 'flat';
+    item.onclick = () => { if (deps.active()) { band = band === i ? -1 : i; render(); } };
+    histogram.append(item);
+    return { item, size };
+  });
   const fields = action('列设置', () => {
     panel.hidden = !panel.hidden;
     fields.el.setAttribute('aria-expanded', String(!panel.hidden));
   }, 'outline');
   panel.hidden = true;
-  const prev = action('上一页', () => { if (index > 0) { index--; deps.more(); } });
-  const next = action('下一页', () => { if ((index + 1) * researchPageSize < rows.length) { index++; deps.more(); } });
   const count = node('span', 'mh-note');
   const retry = action('重试', deps.retry);
   top.append(metric, min, node('span', 'mh-note', '至'), max, unit, reset.el, fields.el, retry.el,
-    node('span', 'mh-space'), prev.el, count, next.el);
+    node('span', 'mh-space'), count);
 
   const selection = node('span', 'mh-note');
-  const all = action('全选本页', () => {
+  const all = action('全选结果', () => {
     marked = marked.size === available.size ? new Set() : new Set(available);
     anchor = '';
     render();
@@ -97,7 +138,25 @@ export function createResearch(deps: ResearchDeps) {
   }, 'outline');
   footer.append(all.el, selection, compare.el, add.el, remove.el, revert.el);
   const host = node('div', 'mh-study-list');
-  el.append(top, panel, brief, host, footer, note);
+  el.append(top, chips, panel, brief, histogram, host, footer, note);
+  let target: Entry | undefined;
+  const menu = createContextMenu({
+    target: host, host: el,
+    items(event) {
+      const id = event.target instanceof Element ? event.target.closest('tr')?.querySelector<HTMLElement>('button[data-id]')?.dataset.id : null;
+      target = id && available.has(id) ? rows.find(r => r.marketId === id) : undefined;
+      if (!target || !deps.active()) return null;
+      return [{ id: 'details', label: '研究 ' + target.market.symbol }, { id: 'chart', label: '主图查看' },
+        { id: 'toggle', label: deps.favorites().has(target.marketId) ? '移出自选' : '加入自选' }];
+    },
+    onSelect(command) {
+      const row = target;
+      if (!row || !available.has(row.marketId) || !deps.active()) return;
+      if (command === 'details') deps.inspect(row);
+      if (command === 'chart') deps.openChart(row);
+      if (command === 'toggle') { marked = new Set([row.marketId]); change(deps.favorites().has(row.marketId)); }
+    },
+  });
 
   function change(removing: boolean) {
     const updated = new Set(deps.favorites());
@@ -115,7 +174,7 @@ export function createResearch(deps: ResearchDeps) {
   function syncActions() {
     const size = marked.size;
     all.setDisabled(!available.size);
-    all.setText(size && size === available.size ? '取消全选' : '全选本页');
+    all.setText(size && size === available.size ? '取消全选' : '全选结果');
     compare.setDisabled(size < 2 || size > maxComparisons);
     selection.textContent = '已选 ' + size + ' · 可对比 2–' + maxComparisons + ' 个';
     add.setDisabled(![...marked].some(id => !deps.favorites().has(id)));
@@ -182,7 +241,7 @@ export function createResearch(deps: ResearchDeps) {
       rowKey: row => row.id,
       columns: [{ id: 'select', header: '选择', cell: checkbox },
         { id: 'symbol', header: '交易品种', cell: symbol, sort: row => row.entry.market.symbol }, ...order.map(column)],
-      empty: () => node('div', 'mh-empty', rows.length ? '本页没有符合条件的品种' : '没有匹配的品种'),
+      empty: () => node('div', 'mh-empty', rows.length ? '没有符合条件的品种' : '没有匹配的品种'),
     });
     host.replaceChildren(table.el);
     return table;
@@ -245,30 +304,34 @@ export function createResearch(deps: ResearchDeps) {
   }
   buildPanel();
 
-  function targets() { return rows.slice(index * researchPageSize, (index + 1) * researchPageSize); }
+  function targets() { return rows; }
 
   function render() {
     if (!deps.active()) return;
-    const page = targets();
+    showFilters();
     // Undo only changes that are still in effect after an outside edit.
     if (undo) {
       const removing = undo.remove;
       undo.ids = undo.ids.filter(id => deps.favorites().has(id) !== removing);
       if (!undo.ids.length) undo = undefined;
     }
-    const end = Math.max(0, ...page.map(({ marketId }) => deps.history.get(marketId)?.at(-1)?.openMs ?? 0));
-    const data: Row[] = page.map(entry => {
+    const end = Math.max(0, ...rows.map(({ marketId }) => deps.history.get(marketId)?.at(-1)?.openMs ?? 0));
+    const data: Row[] = rows.map(entry => {
       const bars = deps.history.get(entry.marketId);
-      return { entry, id: entry.marketId, stats: bars ? researchMetrics(bars, end) : undefined };
+      if (bars && samples.get(bars)?.end !== end) samples.set(bars, { end, stats: researchMetrics(bars, end) });
+      return { entry, id: entry.marketId, stats: bars ? samples.get(bars)?.stats : undefined };
     });
-    const key = metric.value as Exclude<ResearchField, 'spark'>;
-    const lower = min.valueAsNumber, upper = max.valueAsNumber;
-    unit.textContent = key === 'ratio' ? '×' : '%';
-    const filtered = data.filter(({ stats }) => {
-      if (Number.isNaN(lower) && Number.isNaN(upper)) return true;
-      const value = stats?.[key];
-      return value != null && (Number.isNaN(lower) || value >= lower) && (Number.isNaN(upper) || value <= upper);
+    const matching = data.filter(({ stats }) => withinBounds(stats, ranges));
+    const { n, median, counts } = distribution(matching.map(r => r.stats?.change));
+    bandButtons.forEach(({ item, size }, i) => {
+      const value = counts[i]!;
+      size.textContent = String(value);
+      item.setAttribute('aria-pressed', String(band === i));
+      item.style.setProperty('--mh-fraction', (100 * value / (Math.max(...counts) || 1)) + '%');
+      item.disabled = !value && band !== i;
     });
+    const filtered = matching.filter(({ stats }) => band < 0 || bandOf(stats?.change) === band);
+    if (target && !filtered.some(r => r.id === target?.marketId)) { target = undefined; menu.close(); }
     available = new Set(filtered.map(row => row.id));
     marked = new Set([...marked].filter(id => available.has(id)));
     const focus = document.activeElement;
@@ -276,10 +339,9 @@ export function createResearch(deps: ResearchDeps) {
     table.setRows(filtered);
     if (restore) [...host.querySelectorAll<HTMLElement>('[data-id]')].find(item =>
       item.tagName === focus.tagName && item.dataset.id === restore)?.focus({ preventScroll: true });
-    const pages = Math.max(1, Math.ceil(rows.length / researchPageSize));
-    count.textContent = (index + 1) + ' / ' + pages;
-    prev.setDisabled(!index);
-    next.setDisabled(index + 1 >= pages);
+    const up = counts.slice(4).reduce((sum, x) => sum + x, 0);
+    const down = counts.slice(0, 3).reduce((sum, x) => sum + x, 0);
+    count.textContent = '上涨 ' + up + ' · 平盘 ' + (n - up - down) + ' · 下跌 ' + down + ' · 中位数 ' + percent(median);
     const waiting = data.filter(row => !deps.history.has(row.id)).length;
     retry.el.hidden = !data.some(row => deps.history.get(row.id) === null);
     syncActions();
@@ -307,13 +369,17 @@ export function createResearch(deps: ResearchDeps) {
     };
     brief.replaceChildren(equal, leader('涨幅最高', ranked[0]), leader('涨幅最低', ranked.at(-1)),
       tile('量比 ≥ 1.5×', measured.length ? anomalies.length + ' / ' + measured.length + ' 个' : '—'));
-    note.textContent = '本页 ' + filtered.length + ' / ' + page.length + ' 个 · ' +
+    note.textContent = '结果 ' + filtered.length + ' / ' + rows.length + ' 个 · ' +
       (waiting ? '日线加载中 ' + waiting + ' 个 · ' : '') +
       (end ? '截至 ' + new Date(end).toISOString().slice(0, 10) + ' UTC · ' : '') +
-      '按页筛选、排序与汇总。量比为已收盘日成交量与此前 20 日均量之比。等权组合只计完整日线。';
+      '点击涨跌分布下钻，重复点击还原。量比按此前 20 日均量计算。仅统计已加载的有效样本。';
   }
 
   function clear() {
+    menu.close();
+    target = undefined;
+    band = -1;
+    bandButtons.forEach(({ size, item }) => { size.textContent = ''; item.style.removeProperty('--mh-fraction'); });
     rows = [];
     signature = anchor = '';
     marked.clear();
@@ -332,10 +398,10 @@ export function createResearch(deps: ResearchDeps) {
     el, targets, render, clear,
     setRows(nextRows: Entry[]) {
       const key = JSON.stringify(nextRows.map(row => row.marketId));
-      if (key !== signature) { signature = key; index = 0; marked.clear(); }
+      if (key !== signature) { signature = key; marked.clear(); }
       rows = nextRows;
       render();
     },
-    destroy() { table.destroy(); controls.forEach(button => button.destroy()); },
+    destroy() { menu.destroy(); table.destroy(); controls.forEach(button => button.destroy()); },
   };
 }

@@ -4,12 +4,30 @@ import type { PriceAlert } from './localTools';
 
 export const sources = { last: '最新价', mid: '买卖中间价', mark: '标记价' };
 
-export function projectLine(drawing: DrawingIR, time: number) {
+export function projectLine(drawing: DrawingIR, time: number, valueAt?: (id: string, at: number) => number | undefined) {
   const [a, b] = drawing.anchors;
   if (!a || !drawing.visible || (drawing.paneId && drawing.paneId !== 'price')) return;
   const flat = ['horizontal_line', 'horizontal_ray'].includes(drawing.kind);
   if (!flat && !['trend_line', 'extended_line', 'ray'].includes(drawing.kind)) return;
   if (!flat && (!b || a.timeMs === b.timeMs)) return;
+  // The native resolver handles finite extents, extension flags and reversed rays.
+  // Evaluate at pick time, then preserve that tangent even if the drawing is edited.
+  if (valueAt) {
+    const target = valueAt(drawing.id, time);
+    if (target == null || !Number.isFinite(target) || target <= 0) return;
+    if (flat) return { target, line: { time, slope: 0 } };
+    for (const dt of [-1000, 1000, -1, 1]) {
+      const sample = valueAt(drawing.id, time + dt);
+      if (sample == null) continue;
+      const slope = (sample - target) / dt;
+      if (Number.isFinite(slope)) return { target, line: { time, slope } };
+    }
+    return;
+  }
+  if (drawing.kind === 'trend_line' && b &&
+      (time < Math.min(a.timeMs, b.timeMs) || time > Math.max(a.timeMs, b.timeMs))) return;
+  if (drawing.kind === 'horizontal_ray' && time < a.timeMs) return;
+  if (drawing.kind === 'ray' && b && (time - a.timeMs) * (b.timeMs - a.timeMs) < 0) return;
   const slope = !flat && b ? (b.price - a.price) / (b.timeMs - a.timeMs) : 0;
   const target = a.price + slope * (time - a.timeMs);
   if (Number.isFinite(target) && target > 0) return { target, line: { time, slope } };

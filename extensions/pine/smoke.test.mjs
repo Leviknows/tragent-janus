@@ -52,3 +52,29 @@ test('Pine v6 worker computes SMA and rejects invalid source', {timeout: 15000},
   assert.equal(backtest.trades.length, 1);
   await assert.rejects(execute('//@version=6\nindicator("Syntax")\nplot(', 'bad'));
 });
+
+test('two concurrent studies accept distinct parameter values and return full series', { timeout: 15000 }, async t => {
+  globalThis.Worker = WorkerShim;
+  const engine = new PineWorkerEngine();
+  t.after(() => engine.terminate());
+  async function movingAverage(id, length) {
+    const prepared = await engine.prepare('//@version=6\nindicator("Study")\nperiod = input.int(3, "Length")\nplot(ta.sma(close, period), title="SMA")', id);
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const session = engine.execute({
+      prepared, bars, market: {symbol: 'BTCUSDT', timeframe: '60'}, mode: 'static',
+      inputs: { [prepared.inputs[0].key]: length },
+    }, { onModel: resolve, onError: reject });
+    try {
+      await promise;
+      const context = await session.getContext(['plots']);
+      return context.plots.SMA;
+    } finally {
+      session.stop();
+    }
+  }
+  const [short, long] = await Promise.all([movingAverage('a', 3), movingAverage('b', 7)]);
+  assert.equal(short.length, bars.length);
+  assert.equal(long.length, bars.length);
+  assert.equal(short.at(-1).value, 49);
+  assert.equal(long.at(-1).value, 47);
+});

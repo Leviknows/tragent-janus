@@ -129,11 +129,24 @@ function normalize(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/[\s._/-]+/g, '');
 }
 
-function matchesQuery(study: Study, query: string): boolean {
+export function indicatorMatch(text: string, query: string): [number, number] | undefined {
+  const needle = normalize(query);
+  const start = normalize(text).indexOf(needle);
+  if (!needle || start < 0) return;
+  let pos = 0, from = 0, count = 0;
+  for (const char of text) {
+    if (count <= start) from = pos;
+    pos += char.length;
+    count += normalize(char).length;
+    if (count >= start + needle.length) return [from, pos];
+  }
+}
+
+function matchedTerm(study: Study, query: string) {
   const type = study.source === 'canonical' ? study.request.kind : study.id;
   const terms = [study.name, study.id, ...study.aliases];
   if (Object.hasOwn(searchAliases, type)) terms.push(searchAliases[type]!);
-  return terms.some(term => normalize(term).includes(query));
+  return terms.find(term => normalize(term).includes(query));
 }
 
 const movingAverage = /^(ema|sma|wma|hma|vwma|dema|tema|rma|ma)\d*$|ma$|movingaverage|vidya/;
@@ -358,15 +371,15 @@ function keyOf(study: Study): string {
   return study.source + ':' + study.id;
 }
 
-function readFavorites(): Set<string> {
+function readKeys(key: string): Set<string> {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(INDICATOR_FAVS_STORAGE_KEY) ?? '[]');
+    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
     if (Array.isArray(saved)) return new Set(saved.filter(key => typeof key === 'string'));
   } catch { /* Keep the dialog usable without storage. */ }
   return new Set();
 }
 
-type Section = 'on_chart' | 'favorites' | 'canonical_all' | 'native_all' | `native_${Category}`;
+type Section = 'recent' | 'on_chart' | 'favorites' | 'canonical_all' | 'native_all' | `native_${Category}`;
 
 export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialogHandle {
   let dialog: Dialog | undefined;
@@ -378,7 +391,10 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
   let pending = false;
   let loading = false;
   let natives: NativeStudy[] = [];
-  const favorites = readFavorites();
+  const favorites = readKeys(INDICATOR_FAVS_STORAGE_KEY);
+  const recentKey = 'janus:vela:indicators-recent:v1';
+  let recent = [...readKeys(recentKey)].slice(0, 12);
+  let renderedQuery = '';
   const active = new Set<string>();
   let section: Section = 'canonical_all';
   let cards: ReturnType<typeof makeCard>[] = [];
@@ -416,6 +432,7 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
   nav.append(element('h3', 'janus-id-group', '我的'));
   navItem('on_chart', '图表已加载', 'chart');
   navItem('favorites', '收藏夹', 'star');
+  navItem('recent', '最近添加', 'chart');
   nav.append(element('h3', 'janus-id-group', '后端权威 (Janus)'));
   navItem('canonical_all', '全部权威指标', 'stack');
   nav.append(element('h3', 'janus-id-group', 'Vela 内置 (客户端)'));
@@ -460,6 +477,13 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
     const pick = button('janus-id-card-select');
     pick.title = study.name;
     const title = element('span', 'janus-id-card-title', study.name);
+    const term = renderedQuery && matchedTerm(study, renderedQuery);
+    const match = term && indicatorMatch(term, renderedQuery);
+    if (match && term) {
+      const [from, to] = match;
+      title.replaceChildren(term.slice(0, from), element('mark', '', term.slice(from, to)), term.slice(to));
+      if (term !== study.name) title.append(' · ' + study.name);
+    }
     const meta = element('span', 'janus-id-card-meta');
     const status = element('span', 'janus-id-status');
     meta.append(badge(study), status);
@@ -547,6 +571,7 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
       canonical_all: canonicals, native_all: natives, native_trend: [], native_momentum: [],
       native_volatility: [], native_volume: [], native_other: [],
       on_chart: all.filter(item => active.has(keyOf(item))),
+      recent: recent.flatMap(id => all.filter(study => keyOf(study) === id)),
       favorites: all.filter(item => favorites.has(keyOf(item))),
     };
     for (const item of natives) groups[`native_${item.category}`].push(item);
@@ -556,19 +581,21 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
       item.setAttribute('aria-pressed', String(current));
       count.textContent = String(groups[id].length);
     }
-    const visible = query ? all.filter(study => matchesQuery(study, query)) : groups[section];
+    const visible = query ? all.filter(study => matchedTerm(study, query)) : groups[section];
     heading.replaceChildren(query ? '搜索结果' : sections.get(section)!.label,
       element('span', 'janus-id-count', String(visible.length)));
     summary.textContent = `${canonicals.length} 权威 · ${natives.length} 内置`;
     empty.hidden = !!visible.length;
     empty.textContent = loading ? '正在加载内置指标…' : query ? '未找到匹配指标，请尝试其他名称或缩写。'
+      : section === 'recent' ? '添加过的指标会显示在这里。'
       : section === 'favorites' ? '点击指标卡片上的星标即可收藏。'
       : section === 'on_chart' ? '图表尚未加载指标。' : '此分类暂无可用指标。';
 
     // Preserve the actual click targets across selection, live updates and double clicks.
     const focused = cardGrid.contains(document.activeElement);
-    if (visible.length !== cards.length || visible.some((study, i) =>
+    if (query !== renderedQuery || visible.length !== cards.length || visible.some((study, i) =>
       cards[i]?.key !== keyOf(study) || cards[i]?.study.name !== study.name)) {
+      renderedQuery = query;
       cards = visible.map(makeCard);
       cardGrid.replaceChildren(...cards.map(item => item.card));
     }
@@ -654,7 +681,9 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
   }
 
   async function toggle(study: Study) {
-    if (!chart || (study.source === 'canonical' && pending)) return;
+    if (!opened || !chart || (study.source === 'canonical' && pending)) return;
+    const key = keyOf(study);
+    const adding = !active.has(key);
     error.textContent = '';
     try {
       if (study.source === 'canonical') {
@@ -664,6 +693,11 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
       } else {
         toggleNative(deps.getAdapter(), study.id);
         deps.onNativeChanged?.();
+      }
+      if (adding) {
+        recent = [key, ...recent.filter(id => id !== key)].slice(0, 12);
+        try { localStorage.setItem(recentKey, JSON.stringify(recent)); }
+        catch { /* Session only. */ }
       }
     } catch (reason) {
       if (opened && selected === study) {
@@ -685,8 +719,15 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
   favorite.onclick = () => { if (selected) toggleFavorite(selected); };
 
   function onKeyDown(event: KeyboardEvent) {
-    if (!selected || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
     const { key, target } = event;
+    if (key === '/' && target !== search) {
+      event.preventDefault();
+      search.focus();
+      search.select();
+      return;
+    }
+    if (!selected) return;
     const step = key === 'ArrowDown' || key === 'ArrowRight' ? 1
       : key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 0;
     if (step) {
@@ -697,7 +738,7 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
       select(next.study);
       next.pick.focus({ preventScroll: true });
       next.card.scrollIntoView({ block: 'nearest' });
-    } else if (target !== search) {
+    } else if (target !== search || key === 'Enter') {
       if (key === 'Enter') {
         if (target instanceof HTMLButtonElement && !target.classList.contains('janus-id-card-select')) return;
         event.preventDefault();
@@ -779,6 +820,7 @@ const styles = `
     container: janus-id / inline-size; flex: 1; min-height: 0; display: flex; flex-direction: column;
     font-size: 13px; line-height: 1.45; font-variant-numeric: tabular-nums;
   }
+  .janus-id-card mark { color: var(--id-accent); background: var(--id-tint); border-radius: 2px; }
   .janus-indicator-dialog * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--id-edge) transparent; }
   .janus-indicator-dialog :is(h2,h3,p) { margin: 0; }
   .janus-indicator-dialog :is(button,input) {

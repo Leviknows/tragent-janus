@@ -11,3 +11,37 @@
 .janus-drawing-picker > div button:first-child { flex: 1; padding: 0 8px; text-align: left; }
 .janus-drawing-picker > div button:last-child { width: 32px; height: 30px; font-size: 16px; }
 .janus-drawing-picker > div button[aria-pressed="true"] { color: var(--janus-action); }
+.janus-strip-toggle { margin: 5px 0; font-size: 12px; }
+.janus-strip-toggle[aria-pressed="true"] { color: var(--janus-action); background: var(--janus-tint); }
+.janus-drawing-strip {
+  position: absolute;
+  z-index: 5;
+  bottom: 38px;
+  left: 12px;
+  display: flex;
+  gap: 2px;
+  max-width: calc(100% - 100px);
+  overflow-x: auto;
+  padding: 3px;
+  border: 1px solid var(--janus-line);
+  border-radius: 8px;
+  background: var(--vela-surface, var(--janus-raised));
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  scrollbar-width: thin;
+}
+.janus-drawing-strip button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  height: 32px;
+  border-radius: 5px;
+  color: var(--vela-fg, inherit);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.janus-drawing-strip button:is(:hover, [aria-pressed="true"]) {
+  color: var(--janus-action);
+  background: var(--janus-tint);
+}
+.janus-drawing-strip svg { width: 20px; height: 20px; }

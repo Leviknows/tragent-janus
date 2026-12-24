@@ -1,4 +1,7 @@
 import './styles.css';
+import { createResearchDesk } from './researchDesk';
+import { beginMarketChange, viewportInsights } from './reviewContext';
+import { restorePreferences } from './workspaceExtras';
 import { createReviewPanel } from './reviewPanel';
 import { createPineEditor } from './pineEditor';
 import {
@@ -73,6 +76,7 @@ let flow: ReturnType<typeof createTradeFlow> | undefined;
 let tpo: ReturnType<typeof createTpo> | undefined;
 let orderBook: ReturnType<typeof createOrderBook> | undefined;
 let unregisterActions: (() => void)[] = [];
+let desk: ReturnType<typeof createResearchDesk> | undefined;
 let review: ReturnType<typeof createReviewPanel> | undefined;
 let pine: ReturnType<typeof createPineEditor> | undefined;
 let playback: ReturnType<typeof createReplayControls> | undefined;
@@ -95,11 +99,22 @@ function savedPreset(): VelaThemePreset {
   } catch { return 'dark'; }
 }
 
-const bridge: BridgeClient = new BridgeClient(command => {
+const bridge: BridgeClient = new BridgeClient(async command => {
+  if (command.command === 'get_review_state') return review?.state(command.payload);
+  if (command.command === 'stage_review_drawing') return review?.stage(command.payload);
   if (command.command === 'get_chart_question') return review?.read() ?? { question: null };
   if (command.command === 'reply_to_chart_question') {
     if (!review) throw new JanusServiceError('NOT_FOUND', 'No chart question', 404);
     return review.reply(command.payload);
+  }
+  if (review && adapter.getCurrentSnapshot() && review.state().questionId) throw new JanusServiceError('PRIVACY_VIOLATION', 'Use the frozen review context', 403);
+  if (command.command === 'get_viewport_snapshot' && (command.payload as {includeInsights?:boolean})?.includeInsights) {
+    const insights = await viewportInsights(adapter, bridge);
+    if (review?.state().questionId) throw new JanusServiceError('PRIVACY_VIOLATION', 'Review already started', 403);
+    const result = await handleCommand(command);
+    if (!result || !('viewport' in result) || result.viewport.snapshotVersion !== adapter.getCurrentSnapshot()?.meta.snapshotVersion)
+      throw new JanusServiceError('UPSTREAM_ERROR', 'Snapshot changed during read. Retry.', 409);
+    return { ...result, insights };
   }
   return handleCommand(command);
 }, disconnected);
@@ -124,7 +139,8 @@ function getMode(): MarketMode {
   if (offline) return 'offline';
   return bridge.isConnected() ? 'live' : 'disconnected';
 }
-const hubFeed = createHubFeed(bridge, getMode);
+const getCutoff = () => adapter.getReplayState().asOfMs ?? adapter.getCurrentSnapshot()?.meta.asOfMs ?? null;
+const hubFeed = createHubFeed(bridge, getMode, getCutoff, () => offline);
 const quoteFeed = createQuoteFeed({
   bridge, live: () => getMode() === 'live', publish: publishQuotes,
   onQuote: (before, after) => alerts?.onQuote(before, after),
@@ -336,7 +352,12 @@ function isEditable(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
 }
 
-function askDrawing(id: string) {
+function askDrawing(id: string, primary = true) {
+  if (primary) {
+    const ws = adapter.getWorkspace();
+    const cell = ws.cells().find(c => c.chart === adapter.getChart());
+    if (cell && ws.active !== cell) ws.setActiveCell(cell.id);
+  }
   openAiPanel();
   review?.ask(id);
 }
@@ -353,9 +374,22 @@ function installActions() {
       id: 'janus.ask-line', icon: 'janus-ai', label: '问 AI',
       surfaces: ['toolbar', 'menu', 'settings'],
       run: ({ chart }, drawing) => {
-        const id = chart === adapter.getChart() && adapter.primaryDrawingId(drawing.id);
-        if (!id) return notify('请在主图选择一条公开画线');
-        askDrawing(id);
+        const primary = chart === adapter.getChart();
+        const id = primary ? adapter.primaryDrawingId(drawing.id) : drawing.id;
+        if (!id || id.startsWith('janus-public:')) return notify('请在原图格选择公开画线');
+        askDrawing(id, primary);
+      },
+    }),
+    registerDrawingAction({
+      id: 'janus.turn', icon: 'janus-ai', label: '定位分析对话', surfaces: ['menu', 'settings'],
+      when: d => {
+        if (!adapter.getCurrentSnapshot()) return false;
+        const id = adapter.primaryDrawingId(d.id);
+        return !!adapter.getDrawings().find(item => item.id === id)?.meta.tag?.startsWith('review:');
+      },
+      run: (_, d) => {
+        const item = adapter.getDrawings().find(i => i.id === adapter.primaryDrawingId(d.id));
+        if (item?.meta.tag) { openAiPanel(); review?.locate(item.meta.tag.slice(7)); }
       },
     }),
     registerDrawingAction({
@@ -426,7 +460,7 @@ function installToolbarControls(chart: Vela) {
     menuButton('janus.layout', '多图布局与联动', ['M3 3h14v14H3z', 'M10 3v14M3 10h14'], layoutMenu),
     menuButton('janus.replay', '防前视回放', '回放', replayMenu),
   );
-  const privacy = actionButton('janus.private', '新绘图仅自己可见', ['M4 9h12v8H4z', 'M7 9V6a3 3 0 0 1 6 0v3']);
+  const privacy = actionButton('janus.private', '主图新绘图仅自己可见', ['M4 9h12v8H4z', 'M7 9V6a3 3 0 0 1 6 0v3']);
   privacy.onclick = () => setDefaultPrivate(!adapter.getDefaultOwnerPrivate());
   const connection = actionButton('janus.bridge', '本机桥连接设置', '离线');
   connection.popoverTargetElement = el('bridge');
@@ -459,6 +493,7 @@ function action(id: string) {
 }
 
 function refreshMarket() {
+  if (adapter.getCurrentSnapshot()) desk?.refresh();
   const meta = adapter.getCurrentSnapshot()?.meta;
   const { active, asOfMs } = adapter.getReplayState();
   const version = meta?.snapshotVersion.slice(0, 12) ?? '—';
@@ -690,6 +725,7 @@ function apply(snapshot: BarSnapshot, series: IndicatorSeries[], demo: boolean, 
     if (sourceChanged && bridgeCatalog.length) rebuildCatalog();
     if (snapshot.bars.length && snapshot.meta.asOfMs === null) rememberMarket(snapshot.meta.market);
   }
+  void adapter.whenReady().then(() => { review?.refresh(); desk?.refresh(); }).catch(() => {});
   syncMarket(snapshot.meta.market);
   syncQuoteSubscription();
   indicatorDialog?.sync();
@@ -724,6 +760,9 @@ function selectMarket(market: MarketRef) {
 async function loadMarket(req: MarketRequest, stepping = false) {
   if (!stepping) playback?.pause();
   const current = ++revision;
+  const endChange = beginMarketChange(adapter, current);
+  review?.reset();
+  desk?.refresh();
   // Stop before the first await. Queued live frames cannot race inspect_as_of.
   stopLiveSubscription();
   if (req.asOfMs != null) setStreamState('disconnected');
@@ -742,6 +781,10 @@ async function loadMarket(req: MarketRequest, stepping = false) {
     adapter.restorePrimaryMarket();
     syncLiveSubscription();
     throw error;
+  } finally {
+    endChange();
+    review?.refresh();
+    desk?.refresh();
   }
 }
 
@@ -797,7 +840,7 @@ async function stepReplay(delta: number) {
 }
 
 function disconnected() {
-  review?.reset();
+  review?.disconnect();
   pine?.reset();
   adapter.clearComparisons();
   playback?.pause();
@@ -828,6 +871,7 @@ async function connect() {
     const reconnecting = !offline;
     const loaded = await loadMarket({ ...currentMarket(), asOfMs: adapter.getReplayState().asOfMs });
     if (loaded && reconnecting) adapter.refreshFeeds();
+    if (loaded) void review?.connect();
   } catch (error) {
     // Never expose a demo snapshot through a paired bridge after a failed initial read.
     if (offline && bridge.isConnected()) bridge.disconnect();
@@ -864,6 +908,7 @@ async function restoreWorkspace(preset: WorkspacePreset, studiesOnly = false) {
       adapter.setGridLayout(preset.layout);
       adapter.restoreGridCells(preset.grid, allowed, preset.sync);
       setThemePreset(preset.theme);
+      restorePreferences(adapter, preset.preferences);
     }
   } finally { updatingStudies = false; }
   indicatorDialog?.sync();
@@ -983,7 +1028,7 @@ async function start() {
   const getHost = () => adapter.getWorkspace().root;
   const getFavorites = () => symbolFavorites;
   sidePanels = createSidePanels({
-    aiPanelElement: el('ai-panel'), onAsk: askDrawing,
+    getSession: hubFeed.getSession, aiPanelElement: el('ai-panel'), onAsk: askDrawing,
     onSelectMarket: selectMarket,
     getFavorites, onFavoritesChange: updateFavorites,
     onToggleDefaultPrivate: setDefaultPrivate,
@@ -995,18 +1040,31 @@ async function start() {
   el('ai-panel').hidden = false;
   const getMarket = () => currentMarket().market;
   const unregisterBase = sidePanels.mountAll(adapter);
-  pine = createPineEditor(adapter, notify, () => getMode() === 'live');
+  pine = createPineEditor(adapter, notify, () => getMode() === 'live', prompt => {
+    openAiPanel();
+    review?.prefill(prompt, true);
+  }, source => {
+    const send = review?.prepareReview(source);
+    if (send) return message => { openAiPanel(); send(message); };
+    return undefined;
+  });
   review = createReviewPanel({
-    adapter, host: el('ai-panel'), notify,
+    adapter, bridge, host: el('ai-panel'), notify, record: (q, reply) => desk?.record?.(q, reply),
     connection: () => {
       if (offline || !bridge.isConnected()) return 'offline';
       return field('bridge-url').value.trim() === previewEndpoint ? 'preview' : 'paired';
     },
     share: () => pine?.share(), stageDraft: source => pine?.stageDraft(source), openEditor: () => pine?.open(),
   });
+  desk = createResearchDesk({ adapter, bridge, favorites: getFavorites, getMode, notify,
+    ask: prompt => { openAiPanel(); review?.prefill(prompt); },
+    prepareReview: () => review?.prepareReview(),
+  });
+  el('ai-panel').querySelector('.jr-panel')?.after(desk.root);
   hub = createMarketHub({
     getHost, getCatalog: () => catalog, getFavorites, onFavoritesChange: updateFavorites,
     getActiveId: () => formatMarketId(getMarket()), onSelect: selectMarket,
+    getHistory: hubFeed.getHistory, getCutoff, discover: hubFeed.discover,
     getMode, getDailyBars: hubFeed.getDailyBars, notify,
   });
   tpo = createTpo({
@@ -1016,6 +1074,7 @@ async function start() {
   orderBook = createOrderBook({ bridge, getMarket, getMode, notify });
   alerts = createAlerts({
     adapter, bridge, getMarket, getMode, getQuotes: () => quotesMap, select: selectMarket, notify,
+    onTrigger: alert => desk?.onTrigger(alert),
     onChange: () => queueMicrotask(syncAlerts),
   });
   spaces = createWorkspaces({ adapter, getIndicators: () => selected, restore: restoreWorkspace, notify });
@@ -1046,6 +1105,7 @@ async function start() {
   ];
   unregisterPanels = () => { unregisterTools.forEach(stop => stop()); unregisterBase(); };
   symbolDialog = createSymbolDialog({
+    getSession: hubFeed.getSession, discover: hubFeed.discover,
     getHost, onSelect: selectMarket, getFavorites, onFavoritesChange: updateFavorites,
     onOpenMarketHub: () => hub?.open(),
     searchRemote: query => getMode() === 'live' ? searchSymbolsBridge(bridge, query) : Promise.resolve([]),
@@ -1091,7 +1151,8 @@ window.addEventListener('pagehide', event => {
   alerts?.destroy();
   spaces?.destroy();
   pine?.destroy();
-  review?.reset();
+  review?.destroy();
+  desk?.destroy();
   unregisterIndicatorsOverride?.();
 });
 

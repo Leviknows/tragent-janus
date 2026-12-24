@@ -76,7 +76,11 @@ export const MarketQuoteSchema = z.object({
   low: z.number().finite().optional(),
   change: z.number().finite().optional(),
   changePercent: z.number().finite().optional(),
+  // 24h in venue-native units (contracts for OKX swaps). Use quoteVolume
+  // for reported turnover. baseVolume never contains a count of contracts.
   volume: z.number().finite().nonnegative().optional(),
+  quoteVolume: z.number().finite().nonnegative().optional(),
+  baseVolume: z.number().finite().nonnegative().optional(),
   timeMs: z.number().int().nonnegative(),
 });
 export type MarketQuote = z.infer<typeof MarketQuoteSchema>;

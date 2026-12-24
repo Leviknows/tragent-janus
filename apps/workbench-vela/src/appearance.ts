@@ -3,7 +3,7 @@ import { VELA_THEME_PRESETS } from '@tragent-janus/adapter-vela';
 
 // Whitelist cosmetic fields. Never restore the active comparison scale, chart
 // type, zoom, custom plot data, drawings, marks or renderer extensions.
-const color = z.string().max(64).regex(/^(?:#[\da-f]{3,8}|rgba?\([\d., /%]+\))$/i);
+export const color = z.string().max(64).regex(/^(?:#[\da-f]{3,8}|rgba?\([\d., /%]+\))$/i);
 const gridLine = z.object({ visible: z.boolean(), color });
 export const appearanceSchema = z.object({
   name: z.string().trim().min(1).max(36),

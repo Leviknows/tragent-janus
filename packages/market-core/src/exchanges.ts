@@ -204,7 +204,19 @@ function parseQuote(market: MarketRef, payload: unknown, nowMs: number): MarketQ
   const row = okx && Array.isArray(payload) ? payload[0] : payload;
   if (!row || typeof row !== 'object') throw upstream('Invalid ticker');
   const ticker: Record<string, unknown> = row;
+  const instrument = okx ? ticker.instId : ticker.symbol;
+  if (instrument != null && instrument !== (okx
+    ? normalizeOkxSymbol(market.symbol, market.marketType) : normalizeBinanceSymbol(market.symbol))) {
+    throw upstream('Mismatched ticker market');
+  }
   const optional = (value: unknown) => value == null || value === '' ? undefined : numeric(value);
+  const volume = optional(okx ? ticker.vol24h : ticker.volume);
+  const swap = okx && market.marketType === 'perp';
+  // OKX volCcy24h changes denomination between spots (quote currency)
+  // and swaps (base currency). vol24h on swaps counts contracts.
+  const raw = okx ? ticker.volCcy24h : ticker.quoteVolume;
+  const parsed = typeof raw === 'number' || (typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw)) ? Number(raw) : NaN;
+  const amount = Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
   const last = numeric(okx ? ticker.last : ticker.lastPrice);
   const open = optional(okx ? ticker.open24h : ticker.openPrice);
   const change = optional(ticker.priceChange) ?? (open == null ? undefined : last - open);
@@ -214,7 +226,7 @@ function parseQuote(market: MarketRef, payload: unknown, nowMs: number): MarketQ
     marketId: formatMarketId(market), market, last, open, change, changePercent,
     high: optional(okx ? ticker.high24h : ticker.highPrice),
     low: optional(okx ? ticker.low24h : ticker.lowPrice),
-    volume: optional(okx ? ticker.vol24h : ticker.volume),
+    volume, baseVolume: swap ? amount : volume, quoteVolume: swap ? undefined : amount,
     timeMs: optional(okx ? ticker.ts : ticker.closeTime) ?? nowMs,
   });
 }
@@ -269,6 +281,15 @@ export function createExchangeClient({
       if (error instanceof JanusServiceError) throw error;
       throw upstream(`Unable to load ${venue} market data`);
     }
+  }
+
+  async function fetchDirectory(venue: Venue, type: MarketType) {
+    const url = new URL(venue === 'okx' ? 'https://www.okx.com/api/v5/public/instruments'
+      : type === 'perp' ? 'https://fapi.binance.com/fapi/v1/exchangeInfo'
+        : 'https://api.binance.com/api/v3/exchangeInfo');
+    if (venue === 'okx') url.searchParams.set('instType', type === 'spot' ? 'SPOT' : 'SWAP');
+    else if (type === 'spot') url.searchParams.set('showPermissionSets', 'false');
+    return getPage(venue, url, true);
   }
 
   async function fetchQuote(market: MarketRef, signal: AbortSignal): Promise<MarketQuote> {
@@ -334,7 +355,7 @@ export function createExchangeClient({
     return Array.from(byTime.values()).sort((a, b) => a.openMs - b.openMs);
   }
 
-  return { fetchBars, fetchQuote, fetchMarkPrice, fetchOrderBook, fetchRecentTrades, close: () => controller.abort() };
+  return { fetchBars, fetchDirectory, fetchQuote, fetchMarkPrice, fetchOrderBook, fetchRecentTrades, close: () => controller.abort() };
 }
 
 export function createExchangeFetcher(options: ExchangeOptions = {}) {

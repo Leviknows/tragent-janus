@@ -1,0 +1,26 @@
+#ai-panel .jd-desk {
+  padding: 0 0 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--janus-edge);
+  overflow-wrap: anywhere;
+}
+.jd-desk > div, .jd-desk section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#ai-panel .jd-desk [hidden], .jd-desk :is(p, small, div):empty { display: none; }
+.jd-desk summary { cursor: pointer; color: var(--janus-accent); }
+.jd-desk small { display: block; color: var(--janus-muted); line-height: 1.6; }
+.jd-desk > small { margin: 6px 0; }
+.jd-desk article { background: var(--janus-tint); padding: 10px; border-radius: 8px; margin: 6px 0; }
+.jd-desk p { margin: 6px 0; white-space: pre-wrap; }
+.jd-desk article details { margin-top: 8px; }
+.jd-desk .jd-row, .jd-desk label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.jd-desk :is(select, input[type="number"], textarea) {
+  font: inherit; color: inherit; padding: 6px; border: 1px solid var(--janus-edge);
+  background: var(--janus-tint); border-radius: 7px; box-sizing: border-box; min-width: 0;
+}
+.jd-desk select { max-width: 100%; }
+.jd-desk input[type="number"] { flex: 1; width: 62px; }
+.jd-desk textarea { width: 100%; min-height: 56px; resize: vertical; }
+#ai-panel .jd-desk button { font-size: 12px; padding: 0 8px; min-height: 28px; border-radius: 7px; }
+.jd-desk :disabled { opacity: .55; cursor: default; }
+.jd-output { max-height: 32vh; overflow: auto; }
+.jd-output p { padding-bottom: 6px; border-bottom: 1px solid var(--janus-edge); }

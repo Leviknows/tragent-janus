@@ -44,8 +44,11 @@ export const SearchSymbolsRequestSchema = z.object({
   query: z.string().max(64).default(''),
   venue: VenueSchema.optional(),
   marketType: MarketTypeSchema.optional(),
-  limit: z.number().int().min(1).max(100).default(40),
-});
+  // Listing discovery is an explicit request for one instrument directory.
+  listed: z.literal(true).optional(),
+  limit: z.number().int().min(1).max(3000).default(40),
+}).refine(req => req.listed ? !!req.venue && !!req.marketType : req.limit <= 100,
+  'Exchange listings require venue and marketType. Normal search accepts up to 100 symbols.');
 export type SearchSymbolsRequest = z.infer<typeof SearchSymbolsRequestSchema>;
 
 export const LiveBarEventSchema = z.object({

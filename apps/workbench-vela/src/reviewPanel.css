@@ -32,3 +32,22 @@
 .jr-status, .jr-log article { background: var(--janus-tint); padding: 10px; border-radius: 8px; }
 .jr-log article + article { margin-top: 8px; }
 .jr-question { margin: 6px 0; }
+.jr-panel select, .jr-panel fieldset {
+  color: inherit;
+  background: var(--janus-surface);
+  border: 1px solid var(--janus-edge);
+  font: inherit;
+  border-radius: 7px;
+  padding: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.jr-panel .jr-row > select { flex: 1 1 90px; }
+.jr-panel fieldset { display: grid; gap: 8px; margin: 6px 0 0; }
+.jr-panel label { display: inline-flex; gap: 3px; align-items: center; }
+.jr-panel input[type=checkbox] { width: 14px; height: 14px; accent-color: var(--janus-accent); }
+.jr-panel .jr-row button { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.jr-panel .jr-layer { padding: 8px; border: 1px solid var(--janus-edge); border-radius: 8px; margin-top: 6px; }
+.jr-panel .jr-layer > div { margin: 4px 0; font-variant-numeric: tabular-nums; }
+.jr-panel .jr-log article > * + * { margin-top: 6px; }
+.jr-panel .jr-log details { max-height: 18rem; overflow: auto; }
