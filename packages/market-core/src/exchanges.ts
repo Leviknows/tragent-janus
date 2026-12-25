@@ -4,7 +4,7 @@ import {
   MarketQuoteSchema,
   OrderBookSchema,
   RecentTradesSchema,
-  TIMEFRAME_MS,
+  shiftBar, barOpen,
   formatMarketId,
   type Bar,
   type GetBarsRequest,
@@ -16,6 +16,7 @@ import {
   type Timeframe,
   type Venue,
 } from '@tragent-janus/protocol';
+import { aggregateBars, aggregation } from './intervals.js';
 import { VenueRateLimiter, type RateLimits } from './rateLimiter.js';
 
 export function normalizeBinanceSymbol(symbol: string): string {
@@ -48,7 +49,7 @@ export function parseCandle(
   row: unknown[], timeframe: Timeframe, effectiveNowMs: number, confirmed: boolean,
 ): Bar {
   const openMs = numeric(row[0]);
-  const closeMs = openMs + TIMEFRAME_MS[timeframe];
+  const closeMs = shiftBar(openMs, timeframe);
   const result = BarSchema.safeParse({
     openMs,
     closeMs,
@@ -99,19 +100,27 @@ function binanceUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: n
   url.searchParams.set('limit', String(limit));
   // With startTime Binance pages forward. For a wider window fetch the newest
   // page by endTime alone and enforce the lower bound during truncation.
-  if (req.fromMs != null && (endMs ?? nowMs) - req.fromMs < limit * TIMEFRAME_MS[req.timeframe]) {
+  if (req.fromMs != null && (endMs ?? nowMs) < shiftBar(req.fromMs, req.timeframe, limit)) {
     url.searchParams.set('startTime', String(req.fromMs));
   }
   if (endMs != null) url.searchParams.set('endTime', String(endMs));
   return url;
 }
 
-export const OKX_INTERVALS: Record<Timeframe, string> = {
-  '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1Dutc',
+const okxIntervals: Partial<Record<Timeframe, string>> = {
+  '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
+  '1h': '1H', '2h': '2H', '4h': '4H', '6h': '6Hutc', '12h': '12Hutc',
+  '1d': '1Dutc', '1w': '1Wutc', '1M': '1Mutc',
 };
 
+export function okxInterval(tf: Timeframe): string {
+  const code = okxIntervals[tf];
+  if (!code) throw upstream('Expected a native OKX interval');
+  return code;
+}
+
 function isOkxHistorical(timeframe: Timeframe, nowMs: number, endMs?: number): boolean {
-  return endMs != null && endMs < nowMs - TIMEFRAME_MS[timeframe];
+  return endMs != null && endMs < shiftBar(nowMs, timeframe, -1);
 }
 
 function okxUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: number): URL {
@@ -120,7 +129,7 @@ function okxUrl(req: GetBarsRequest, limit: number, nowMs: number, endMs?: numbe
     ? 'https://www.okx.com/api/v5/market/history-candles'
     : 'https://www.okx.com/api/v5/market/candles');
   url.searchParams.set('instId', normalizeOkxSymbol(req.market.symbol, req.market.marketType));
-  url.searchParams.set('bar', OKX_INTERVALS[req.timeframe]);
+  url.searchParams.set('bar', okxInterval(req.timeframe));
   url.searchParams.set('limit', String(limit));
   // OKX "after" means strictly older than this timestamp.
   if (endMs != null) url.searchParams.set('after', String(endMs + 1));
@@ -327,14 +336,33 @@ export function createExchangeClient({
 
   async function fetchBars(req: GetBarsRequest, nowMs = now()): Promise<Bar[]> {
     const effectiveNowMs = Math.min(req.asOfMs ?? nowMs, nowMs);
+    const group = aggregation(req.market.venue, req.timeframe);
+    if (group) {
+      const { timeframe, toMs } = req;
+      // Range bounds select opens, but a replay cutoff must cover an entire
+      // composite candle. Do not fetch the unfinished bucket in closed-only mode.
+      const closedOnly = req.asOfMs != null || !req.includeUnclosed;
+      let end = toMs == null ? undefined : Math.min(effectiveNowMs, shiftBar(barOpen(toMs, timeframe), timeframe) - 1);
+      if (closedOnly) end = Math.min(end ?? Infinity, barOpen(effectiveNowMs, timeframe) - 1);
+      const parts = await fetchNative({
+        ...req, timeframe: group.source, toMs: end,
+        limit: (req.limit + (closedOnly ? 0 : 1)) * group.count, includeUnclosed: true,
+      }, nowMs, 300);
+      return aggregateBars(parts, timeframe, effectiveNowMs);
+    }
+    return fetchNative(req, nowMs, 100);
+  }
+
+  async function fetchNative(req: GetBarsRequest, nowMs: number, historyPageSize: number): Promise<Bar[]> {
+    const effectiveNowMs = Math.min(req.asOfMs ?? nowMs, nowMs);
     let endMs = req.asOfMs == null ? req.toMs : Math.min(req.toMs ?? Infinity, effectiveNowMs);
     const { venue, marketType } = req.market;
     const byTime = new Map<number, Bar>();
     let target = req.limit;
     while (byTime.size < target && (endMs == null || endMs >= (req.fromMs ?? 0))) {
-      // OKX /market/candles caps at 300 bars/page; /market/history-candles caps at 100 bars/page.
+      // Use larger history pages for composites, which need up to 3x the native bars.
       const pageSize = venue === 'okx'
-        ? (isOkxHistorical(req.timeframe, nowMs, endMs) ? 100 : 300)
+        ? (isOkxHistorical(req.timeframe, nowMs, endMs) ? historyPageSize : 300)
         : (marketType === 'spot' ? 1000 : 1500);
       const limit = Math.min(pageSize, target - byTime.size);
       const url = venue === 'okx'
@@ -347,7 +375,11 @@ export function createExchangeClient({
         target++;
       }
       for (const bar of page) byTime.set(bar.openMs, bar);
-      if (page.length < limit) break;
+      // A deployment serving the older 100-row limit is not necessarily exhausted.
+      if (page.length < limit) {
+        if (venue !== 'okx' || page.length !== 100) break;
+        historyPageSize = 100;
+      }
       const oldest = page[0]!.openMs;
       if (endMs != null && oldest > endMs) break;
       endMs = oldest - 1;

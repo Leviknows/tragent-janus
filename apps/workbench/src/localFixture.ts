@@ -1,12 +1,11 @@
-import { TIMEFRAME_MS, canonicalizeSnapshotInput, type Bar, type BarSnapshot, type MarketRef,
+import { barOpen, shiftBar, canonicalizeSnapshotInput, type Bar, type BarSnapshot, type MarketRef,
   type Timeframe } from '@tragent-janus/protocol';
 
 /** No feed, clock or client studies. The same request always produces the same version. */
 export async function localFixture(
   market: MarketRef, timeframe: Timeframe, limit = 320, asOfMs: number | null = null,
 ): Promise<BarSnapshot> {
-  const end = Date.UTC(2026, 0, 1);
-  const step = TIMEFRAME_MS[timeframe];
+  const end = barOpen(Date.UTC(2026, 0, 1), timeframe);
   let seed = 17;
   for (const char of [market.venue, market.marketType, market.symbol, timeframe].join(':')) {
     seed = Math.imul(seed ^ char.charCodeAt(0), 16777619);
@@ -17,7 +16,9 @@ export async function localFixture(
   let price = base;
   const bars: Bar[] = [];
   for (let i = 0; i < 1500; i++) {
-    const openMs = end - (1500 - i) * step;
+    const openMs = shiftBar(end, timeframe, i - 1500);
+    if (openMs < 0) continue;
+    const closeMs = shiftBar(openMs, timeframe);
     const open = price;
     const drift = Math.sin(i / 27) * 0.0014 + Math.cos(i / 9) * 0.0012;
     const move = drift + (random() - 0.5) * 0.011 + (base - price) / base * 0.018;
@@ -25,8 +26,8 @@ export async function localFixture(
     const high = round(Math.max(price, open) + base * random() * 0.0028);
     const low = round(Math.min(price, open) - base * random() * 0.0028);
     const volume = round((0.15 + random() + 250 * Math.abs(move)) * 1100);
-    if (i >= 1500 - limit && (asOfMs === null || openMs + step <= asOfMs)) {
-      bars.push({ openMs, closeMs: openMs + step, open, high, low, close: price, volume, closed: true });
+    if (i >= 1500 - limit && (asOfMs === null || closeMs <= asOfMs)) {
+      bars.push({ openMs, closeMs, open, high, low, close: price, volume, closed: true });
     }
   }
   const input = canonicalizeSnapshotInput({ market, timeframe, bars, gaps: [], asOfMs });

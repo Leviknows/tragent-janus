@@ -14,6 +14,7 @@ import {
 const at = Date.UTC(2026, 0, 1);
 const list = ['BINANCE:BTCUSDT', 'OKX:ETH-USDT', 'BINANCE_PERP:BTCUSDT'];
 function candles(timeframe: Timeframe, sign = 1): Bar[] {
+  if (timeframe === '1M') throw Error('Fixture requires a fixed interval');
   const step = TIMEFRAME_MS[timeframe];
   return Array.from({ length: 21 }, (_, i) => {
     const openMs = at - (21 - i) * step, close = 100 + sign * i;

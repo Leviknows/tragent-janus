@@ -15,7 +15,7 @@ export class SecondaryDrawings {
   private readonly mounted = new Map<string, Layer>();
   private readonly parked = new Set<Layer>();
 
-  private find(doc: SerializedDrawing) {
+  find(doc: SerializedDrawing) {
     const layer = this.mounted.get(doc.id);
     return layer?.doc.createdAt === doc.createdAt ? layer : undefined;
   }

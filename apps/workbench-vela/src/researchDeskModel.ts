@@ -1,5 +1,5 @@
 import {
-  JanusServiceError, parseMarketId, TIMEFRAME_MS,
+  JanusServiceError, parseMarketId, shiftBar,
   type Bar, type BarSnapshot, type LiveStreamState, type MarketRef, type Timeframe,
 } from '@tragent-janus/protocol';
 import { z } from 'zod';
@@ -13,7 +13,7 @@ export type ResearchRow = { id: string; readings: Study[] };
 export function study(bars: readonly Bar[], timeframe: Timeframe, at: number, checkFreshness = true) {
   const sample = bars.filter(b => b.closed && b.closeMs <= at).slice(-21);
   const last = sample.at(-1);
-  if (!last || sample.length < 21 || (checkFreshness && at - last.closeMs >= TIMEFRAME_MS[timeframe]) ||
+  if (!last || sample.length < 21 || (checkFreshness && at >= shiftBar(last.closeMs, timeframe)) ||
       sample.some((b, i) => i > 0 && b.openMs !== sample[i - 1]!.closeMs)) return;
   const previous = sample.slice(0, -1);
   const volume = previous.reduce((sum, b) => sum + b.volume, 0) / 20;

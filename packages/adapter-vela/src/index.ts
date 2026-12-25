@@ -18,5 +18,5 @@ export {
   type SidebarComposition, type SidePanelDescriptor, type WidgetActionDescriptor, type WidgetContext,
 } from '@luxalgo/vela/plugin';
 export type { TopbarComposition } from '@luxalgo/vela/widget';
-export type { VelaWorkspace } from '@luxalgo/vela/workspace';
+export { barClose, type VelaWorkspace } from '@luxalgo/vela/workspace';
 export { defaultToolbar, Vela } from '@luxalgo/vela';

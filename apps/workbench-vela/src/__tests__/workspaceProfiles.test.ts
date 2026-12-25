@@ -18,6 +18,14 @@ describe('Vela portable profiles', () => {
     expect(profileFileSchema.safeParse({ version: 2, kind: 'workspace', preset: profile }).success).toBe(false);
   });
 
+  it('round trips the full native grid and style sync without accepting oversized grids', () => {
+    const full = { ...profile, layout: '4x4', sync: { ...sync, style: true },
+      grid: { ...grid, cells: Array(16).fill(cell) }, preferences: { cells: Array(16).fill({}) } };
+    expect(workspaceSchema.parse(full)).toEqual(full);
+    expect(workspaceSchema.safeParse({ ...full, layout: '5x4' }).success).toBe(false);
+    expect(workspaceSchema.safeParse({ ...full, grid: { ...grid, cells: Array(17).fill(cell) } }).success).toBe(false);
+  });
+
   it('rejects invalid slots, unknown layouts, invalid markets and unsupported scale modes', () => {
     for (const change of [
       { active: 3 }, { primary: -1 }, { primary: 0 }, { cells: [cell] },

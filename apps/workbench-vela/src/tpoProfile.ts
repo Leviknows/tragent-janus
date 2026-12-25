@@ -1,4 +1,4 @@
-import { TIMEFRAME_MS, type Bar, type Timeframe } from '@tragent-janus/protocol';
+import { shiftBar, type Bar, type Timeframe } from '@tragent-janus/protocol';
 
 export const TPO_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
@@ -53,7 +53,7 @@ export function tpoProfile(input: readonly Bar[], timeframe: Timeframe, periods:
   }
   let gaps = 0;
   bars.forEach((bar, period) => {
-    if (period && bar.openMs !== bars[period - 1]!.openMs + TIMEFRAME_MS[timeframe]) gaps++;
+    if (period && bar.openMs !== shiftBar(bars[period - 1]!.openMs, timeframe)) gaps++;
     const last = indexOf(bar.high);
     for (let i = indexOf(bar.low); i <= last; i++) rows[i]!.periods.push(period);
   });

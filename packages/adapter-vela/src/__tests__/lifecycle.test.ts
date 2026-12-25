@@ -6,7 +6,7 @@ import {
 } from '@luxalgo/vela';
 import { getNativeIndicator, registeredLocales, unregisterNativeIndicator } from '@luxalgo/vela/plugin';
 import {
-  ensureLayout, registerBuiltinLayouts, type LayoutDefinition, type SyncKind, type SyncOptions,
+  ensureLayout, layoutForGrid, registerBuiltinLayouts, type LayoutDefinition, type SyncKind, type SyncOptions,
   type SyncSetting, type VelaWorkspaceOptions, type WorkspaceEventMap,
 } from '@luxalgo/vela/workspace';
 import type { BarSnapshot, DrawingIR, EventMarkOverlay, IndicatorSeries, LiveBarEvent } from '@tragent-janus/protocol';
@@ -475,6 +475,22 @@ describe('VelaAdapter live bars', () => {
     expect(adapter.getReplayState().snapshotVersion).toBe(version);
   });
 
+  it('does not supersede a pending native interval load with a tick from the old stream', async () => {
+    const feedBridge = { getBars: vi.fn(), subscribeBars: vi.fn() };
+    const { adapter, chart } = await setup({ feedBridge });
+    const before = adapter.getCurrentSnapshot();
+    // This is the requested state between load:start and market:changed.
+    chart.market = { ...chart.market, timeframe: 'M' };
+    chart.setMarket.mockClear();
+    expect(adapter.applyLiveBar(tick)).toBe(false);
+    expect(chart.setMarket).not.toHaveBeenCalled();
+    expect(adapter.getCurrentSnapshot()).toBe(before);
+    adapter.restorePrimaryMarket();
+    await adapter.whenReady();
+    expect(chart.market.timeframe).toBe('1h');
+    expect(adapter.applyLiveBar(tick)).toBe(true);
+  });
+
   it('advances matching primary and alias streams, snapshot version and canonical values together', async () => {
     const feedBridge = { getBars: vi.fn(), subscribeBars: vi.fn() };
     const { adapter, chart, ws } = await setup({ feedBridge });
@@ -546,6 +562,24 @@ describe('VelaAdapter grid', () => {
     ws.setLayout('2h');
     expect(adapter.getGridLayout()).toBe('1x2');
     await adapter.whenReady();
+  });
+
+  it('keeps the primary when the native picker shrinks a grid with another cell focused', async () => {
+    const { adapter, ws, chart } = await setup();
+    for (let rows = 1; rows <= 4; rows++) {
+      for (let cols = 1; cols <= 4; cols++) {
+        const def = layoutForGrid(rows, cols);
+        ws.setLayout(def.id);
+        expect(adapter.getGridLayout()).toBe(rows + 'x' + cols);
+        expect(ws.cells()).toHaveLength(rows * cols);
+      }
+    }
+    ws.setActiveCell('c2');
+    ws.setLayout('1');
+    expect(ws.chart).toBe(chart);
+    expect(adapter.getChart()).toBe(chart);
+    ws.sync.set('style', true);
+    expect(adapter.getGridSync().style).toBe(true);
   });
 
   it('registers named asymmetric layouts without changing ownership of the primary', async () => {
@@ -628,7 +662,7 @@ describe('VelaAdapter grid', () => {
     expect(ws.nativeSet).toHaveBeenCalledWith('drawings', false);
     expect(ws.sync.get('drawings')).toBe(false);
     expect(adapter.getGridSync()).toEqual({
-      drawings: true, crosshair: false, symbol: true, interval: true, time: true,
+      drawings: true, crosshair: false, symbol: true, interval: true, time: true, style: false,
     });
     ws.sync.set('drawings', true);
     expect(adapter.getGridSync().drawings).toBe(false);
@@ -723,6 +757,42 @@ describe('VelaAdapter grid', () => {
     expect(ws.chart.drawings.all()).toEqual([]);
     adapter.exitReplay();
     expect(adapter.getSecondaryDrawings()[0]!.meta.author).toBe('owner');
+  });
+
+  it('retracts linked copies and parks local reviews before the new symbol finishes loading', async () => {
+    const { adapter, ws } = await setup();
+    adapter.setGridLayout('1x2');
+    ws.setActiveCell('c2');
+    const chart = ws.chart;
+    await chart.setMarket({ symbol, timeframe: '60' });
+    adapter.setDrawings([sketch('public', 0)]);
+    adapter.setGridSync({ drawings: true });
+    adapter.addSecondaryDrawing(reviewItem('accepted', 100));
+    expect(chart.drawings.all()).toHaveLength(2);
+    chart.market = { ...chart.market, symbol: 'BINANCE:ETHUSDT' };
+    chart.emit('load:start', { symbol: chart.market.symbol, timeframe: '60', firstLoad: false });
+    expect(chart.drawings.all()).toHaveLength(0);
+    await chart.setMarket({ symbol, timeframe: '60' });
+    expect(chart.drawings.all().map(d => d.text?.value).sort()).toEqual(['accepted', 'public']);
+    expect(adapter.getSecondaryDrawings()[0]?.meta.author).toBe('agent');
+  });
+
+  it('keeps reviews, pane coordinates and replay annotations out of other intervals even when linked', async () => {
+    const { adapter, ws } = await setup();
+    adapter.setGridLayout('2x2');
+    const other = ws.cell('c2')!.chart;
+    await other.setMarket({ symbol, timeframe: '5' });
+    const review = sketch('review', 0);
+    review.meta.author = 'agent';
+    review.meta.tag = 'review:3';
+    const replay = sketch('replay', 0);
+    replay.meta.asOfMs = 1;
+    adapter.setDrawings([review, replay, { ...sketch('pane', 0), paneId: 'rsi' }, sketch('shared', 0)]);
+    adapter.setGridSync({ drawings: true });
+    expect(other.drawings.all().map(d => d.text?.value)).toEqual(['shared']);
+    await other.setMarket({ symbol, timeframe: '60' });
+    expect(other.drawings.all().map(d => d.text?.value)).toEqual(['review', 'replay', 'pane', 'shared']);
+    await adapter.whenReady();
   });
 
   it('mirrors locked public copies only to the same market and immediately retracts private or future copies', async () => {

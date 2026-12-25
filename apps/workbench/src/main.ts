@@ -5,7 +5,7 @@ import {
   type ToolbarDropdownHandle, type WidgetUIPreset,
 } from '@tragent-janus/adapter-tradecanvas';
 import {
-  CanonicalIndicatorRequestSchema, JanusServiceError, TIMEFRAME_MS, formatMarketId,
+  CanonicalIndicatorRequestSchema, JanusServiceError, shiftBar, formatMarketId,
   type ApplyMarketSnapshotPayload, type BarSnapshot, type CanonicalIndicatorRequest,
   type GetMarketAnalysisResponse, type IndicatorSeries, type IndicatorSpec, type LiveStreamState,
   type ReplayState,
@@ -452,7 +452,7 @@ async function stepReplay(delta: number) {
   const meta = adapter.getCurrentSnapshot()?.meta;
   const { asOfMs } = adapter.getReplayState();
   if (!meta || asOfMs === null) return;
-  const nextMs = Math.max(0, asOfMs + delta * TIMEFRAME_MS[meta.timeframe]);
+  const nextMs = Math.max(0, shiftBar(asOfMs, meta.timeframe, delta));
   if (delta > 0 && nextMs >= (offline ? meta.generatedAtMs : Date.now())) await exitReplay();
   else await seekReplay(nextMs);
 }

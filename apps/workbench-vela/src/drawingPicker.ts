@@ -4,6 +4,14 @@ import './drawingPicker.css';
 const favoritesKey = 'janus:vela:drawing-tools:v1';
 
 const stripKey = 'janus:vela:drawing-strip:v1';
+
+// Both the floating toolbar and the flyout use icons from Vela, never saved markup.
+export function drawingIcon(tool: { type: string; icon: string }) {
+  const id = 'janus-tool-' + tool.type;
+  registerIcon(id, tool.icon);
+  return id;
+}
+
 export function createDrawingPicker() {
   const root = document.createElement('div');
   root.className = 'janus-drawing-picker';
@@ -86,10 +94,7 @@ export function createDrawingPicker() {
         action.dataset.tool = type;
         action.title = row.tool.label;
         action.setAttribute('aria-label', action.title);
-        const icon = 'janus-tool-' + type;
-        // Icon markup comes only from the Vela registry, never a saved profile.
-        registerIcon(icon, row.tool.icon);
-        action.append(iconEl(icon));
+        action.append(iconEl(drawingIcon(row.tool)));
         action.onclick = () => {
           if (current === chart && drawings.isFavorite(type)) row.select.click();
         };

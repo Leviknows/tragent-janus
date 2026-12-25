@@ -6,17 +6,30 @@ export type Venue = z.infer<typeof VenueSchema>;
 export const MarketTypeSchema = z.enum(['spot', 'perp']);
 export type MarketType = z.infer<typeof MarketTypeSchema>;
 
-export const TimeframeSchema = z.enum(['1m', '5m', '15m', '1h', '4h', '1d']);
+export const TimeframeSchema = z.enum([
+  '1m', '3m', '5m', '15m', '30m', '45m', '1h', '2h', '3h', '4h', '6h', '8h', '12h', '1d', '1w', '1M',
+]);
 export type Timeframe = z.infer<typeof TimeframeSchema>;
 
-export const TIMEFRAME_MS: Readonly<Record<Timeframe, number>> = {
-  '1m': 60_000,
-  '5m': 300_000,
-  '15m': 900_000,
-  '1h': 3_600_000,
-  '4h': 14_400_000,
-  '1d': 86_400_000,
+// A month has no fixed duration. Use shiftBar for any calendar-aware operation.
+export const TIMEFRAME_MS: Readonly<Record<Exclude<Timeframe, '1M'>, number>> = {
+  '1m': 60_000, '3m': 180_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000, '45m': 2_700_000,
+  '1h': 3_600_000, '2h': 7_200_000, '3h': 10_800_000, '4h': 14_400_000, '6h': 21_600_000,
+  '8h': 28_800_000, '12h': 43_200_000, '1d': 86_400_000, '1w': 604_800_000,
 };
+
+export function barOpen(ms: number, tf: Timeframe): number {
+  if (tf === '1M') return shiftBar(ms, tf, 0);
+  const offset = tf === '1w' ? 4 * TIMEFRAME_MS['1d'] : 0; // Monday 00:00 UTC
+  return Math.floor((ms - offset) / TIMEFRAME_MS[tf]) * TIMEFRAME_MS[tf] + offset;
+}
+
+/** Steps between UTC candle boundaries. One step from an open is its exclusive close. */
+export function shiftBar(openMs: number, tf: Timeframe, count = 1): number {
+  if (tf !== '1M') return openMs + count * TIMEFRAME_MS[tf];
+  const date = new Date(openMs);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + count, 1);
+}
 
 export const MarketRefSchema = z.object({
   venue: VenueSchema,

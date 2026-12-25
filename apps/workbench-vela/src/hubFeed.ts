@@ -1,5 +1,5 @@
 import {
-  BarSnapshotSchema, formatMarketId, parseMarketId, SymbolCatalogEntrySchema, TIMEFRAME_MS,
+  BarSnapshotSchema, formatMarketId, parseMarketId, SymbolCatalogEntrySchema, barOpen, shiftBar,
   type Bar, type BarSnapshot, type MarketQuote, type MarketRef, type SymbolCatalogEntry, type Timeframe,
 } from '@tragent-janus/protocol';
 import type { BridgeClient } from './bridgeClient';
@@ -72,7 +72,7 @@ export function createHubFeed(
     const { meta, bars } = snapshot;
     if (meta.timeframe !== timeframe || formatMarketId(meta.market) !== formatMarketId(market) ||
         meta.asOfMs !== asOfMs || meta.barCount !== bars.length || bars.some((b, i) =>
-          b.openMs % TIMEFRAME_MS[timeframe] !== 0 || b.closeMs - b.openMs !== TIMEFRAME_MS[timeframe] ||
+          b.openMs !== barOpen(b.openMs, timeframe) || b.closeMs !== shiftBar(b.openMs, timeframe) ||
           (i && b.openMs <= bars[i - 1]!.openMs) || (!b.closed && i !== bars.length - 1) ||
           (asOfMs != null && (!b.closed || b.closeMs > asOfMs)))) throw new Error('行情数据与所选周期或截止时间不符');
     return snapshot;

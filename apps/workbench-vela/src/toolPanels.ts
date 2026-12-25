@@ -1,5 +1,7 @@
 import { createToggleGroup } from '@luxalgo/vela-ui/toggle-group';
-import { nativeStudySettings, velaLayoutLabel, type VelaAdapter } from '@tragent-janus/adapter-vela';
+import { captureStudies } from './studyTemplates';
+import { createAppearancePreview } from './appearancePreview';
+import { velaLayoutLabel, type VelaAdapter } from '@tragent-janus/adapter-vela';
 import { formatMarketId, type CanonicalIndicatorRequest, type MarketQuote, type MarketRef } from '@tragent-janus/protocol';
 import type { MarketMode } from './hubFeed';
 import { createAlertSources, projectLine, sources } from './alertSources';
@@ -304,6 +306,9 @@ export function createWorkspaces(deps: {
   const { adapter, notify } = deps;
   type Profile = WorkspacePreset | StudyTemplate | Appearance;
   const keys = { workspace: 'janus:vela-workspaces:v1', studies: 'janus:vela-studies:v1', appearance: 'janus:vela-appearance:v1' };
+  const pinKey = 'janus:vela-study-pins:v1';
+  const pins = new Set(readList(pinKey, studyTemplateSchema.shape.name, 20));
+  const pinned = () => libraries.studies.filter(item => pins.has(item.name));
   const labels = { workspace: '工作区', studies: '指标模板', appearance: '外观' };
   const libraries = {
     workspace: readList(keys.workspace, workspaceSchema, 20),
@@ -329,6 +334,7 @@ export function createWorkspaces(deps: {
   function persist() {
     revision++;
     save(keys[kind()], profiles(), notify);
+    if (kind() === 'studies') save(pinKey, pinned().map(p => p.name), notify);
     refresh();
   }
 
@@ -381,6 +387,7 @@ export function createWorkspaces(deps: {
   settings.className = 'jt-import';
   const sample = node('div', '', 'jt-live-sample');
   const preview = node('div');
+  const interactive = createAppearancePreview(preview);
   const colors = node('div', '', 'jt-colors');
   const buttons = new Map<'upColor' | 'downColor' | 'background', HTMLInputElement>();
   for (const [key, label] of [['upColor', '上涨'], ['downColor', '下跌'], ['background', '背景']] as const) {
@@ -404,7 +411,7 @@ export function createWorkspaces(deps: {
   let observing: ReturnType<VelaAdapter['getChart']> | undefined;
   let unobserve: (() => void) | undefined;
   function showSample() {
-    if (retired || kind() !== 'appearance') return;
+    if (retired || kind() !== 'appearance' || !root.checkVisibility()) return interactive.hide();
     const parsed = appearanceSchema.shape.config.safeParse(adapter.getChart().renderer.getConfig());
     if (!parsed.success) return;
     const config = parsed.data;
@@ -412,26 +419,55 @@ export function createWorkspaces(deps: {
       const value = key === 'background' ? config.layout.background : config.candles[key];
       if (value.match(/^#[a-f0-9]{6}$/i)) input.value = value;
     }
-    preview.replaceChildren(previewAppearance({name: '当前设置', theme: adapter.getThemePreset(), config}));
+    interactive.show(adapter.getThemePreset(), config);
   }
   sample.append(preview, colors);
+  const observer = new ResizeObserver(showSample);
+  observer.observe(preview);
   note.after(sample, file, load, settings);
+
+  async function applyStudy(preset: StudyTemplate) {
+    const meta = adapter.getCurrentSnapshot()?.meta;
+    if (!meta || retired || loading || !libraries.studies.includes(preset)) return;
+    const secondary = adapter.getWorkspace().chart !== adapter.getChart();
+    const detail = secondary && preset.indicators.length ? '仅主图可用的后端指标将跳过。' : '';
+    if (!confirm('用「' + preset.name + '」替换当前图格的指标？' + detail)) return;
+    await restore({
+      ...preset, market: meta.market, timeframe: meta.timeframe, layout: adapter.getGridLayout(),
+      sync: adapter.getGridSync(), theme: adapter.getThemePreset(),
+    }, true);
+  }
+
+  async function restore(preset: WorkspacePreset, studiesOnly: boolean) {
+    loading = true;
+    revision++;
+    refresh();
+    try { await deps.restore(preset, studiesOnly); }
+    catch (error) { notify(error instanceof Error ? error.message : '无法恢复配置'); }
+    finally { loading = false; refresh(); }
+  }
 
   function refresh() {
     if (retired) return;
     const meta = adapter.getCurrentSnapshot()?.meta;
-    heading.textContent = meta ? [formatMarketId(meta.market), meta.timeframe, velaLayoutLabel(adapter.getGridLayout())].join(' · ') : '等待主图';
+    const ws = adapter.getWorkspace();
+    const shortcut = ws.root.querySelector<HTMLElement>('[data-action-id="janus.templates"]');
+    if (shortcut) shortcut.hidden = !pinned().length;
+    const active = ws.chart.market;
+    heading.textContent = kind() === 'studies' ? [active.symbol, active.timeframe, '图格 ' + (ws.cells().indexOf(ws.active) + 1)].join(' · ')
+      : meta ? [formatMarketId(meta.market), meta.timeframe, velaLayoutLabel(adapter.getGridLayout())].join(' · ') : '等待主图';
     input.placeholder = label() + '名称';
     input.setAttribute('aria-label', input.placeholder);
     sample.hidden = settings.hidden = kind() !== 'appearance';
     if (observing !== adapter.getChart()) {
       unobserve?.();
       observing = adapter.getChart();
-      unobserve = observing.renderer.onConfigChanged(showSample);
+      const stop = [observing.renderer.onConfigChanged(showSample), ws.on('cell:active', () => queueMicrotask(refresh))];
+      unobserve = () => stop.forEach(off => off());
     }
     showSample();
-    note.textContent = kind() === 'appearance' ? '实时调整图表设置后，保存主题和主图的配色、网格与价格标签。下方为模拟配色示例。'
-      : kind() === 'studies' ? '替换当前主图的指标组合，保留品种、周期、对比和布局。Pine 脚本独立管理。'
+    note.textContent = kind() === 'appearance' ? '修改主图设置后，可在下方缩放、拖动模拟 K 线，查看配色、网格和价格标签。'
+      : kind() === 'studies' ? '保存或套用当前图格的指标。品种、周期、对比和 Pine 脚本保持不变。后端指标仅用于主图。'
       : '保存每格的品种、周期、样式、指标、焦点，以及时区、图格比例、常用工具和侧栏设置。绘图与脚本不导出。仅实时模式恢复品种对比。';
     submit.disabled = !meta || loading;
     load.disabled = loading;
@@ -441,29 +477,15 @@ export function createWorkspaces(deps: {
       const current = () => !retired && !loading && profiles().includes(preset);
       const open = button(kind() === 'workspace' ? '打开' : '套用', async () => {
         if (!current()) return;
-        const snapshot = adapter.getCurrentSnapshot()?.meta;
-        if (!snapshot) return;
         if ('config' in preset) {
           adapter.setThemePreset(preset.theme);
           adapter.getChart().renderer.applyConfig(preset.config);
           notify('已套用外观「' + preset.name + '」');
-          return;
-        }
-        const workspace = 'market' in preset;
-        if (!workspace && !confirm('用「' + preset.name + '」替换当前主图指标？')) return;
-        const data = workspace ? preset : {
-          ...preset, market: snapshot.market, timeframe: snapshot.timeframe, layout: adapter.getGridLayout(),
-          sync: adapter.getGridSync(), theme: adapter.getThemePreset(),
-        };
-        loading = true;
-        revision++;
-        refresh();
-        try { await deps.restore(data, !workspace); }
-        catch (error) { notify(error instanceof Error ? error.message : '无法恢复配置'); }
-        finally { loading = false; refresh(); }
+        } else if ('market' in preset) await restore(preset, false);
+        else await applyStudy(preset);
       });
       const desc = 'config' in preset ? preset.theme : 'market' in preset ? [formatMarketId(preset.market), preset.timeframe, velaLayoutLabel(preset.layout)].join(' · ')
-        : [...preset.indicators.map(i => i.kind.toUpperCase()), ...preset.natives.map(i => i.type)].join(' · ') || '清空主图指标';
+        : [...preset.indicators.map(i => i.kind.toUpperCase()), ...preset.natives.map(i => i.type)].join(' · ') || '清空当前图格指标';
       const card = item(preset.name, desc, open,
         button('导出', () => { if (current()) download(preset); }),
         button('重命名', () => {
@@ -471,14 +493,23 @@ export function createWorkspaces(deps: {
           const name = prompt(label() + '名称', preset.name)?.trim();
           if (!name || name === preset.name) return;
           if (name.length > 36 || profiles().some(p => p.name === name)) return notify('名称已存在或超过 36 个字符');
+          if (kind() === 'studies' && pins.delete(preset.name)) pins.add(name);
           preset.name = name;
           persist();
         }),
         button('删除', () => {
           if (!current() || !confirm('删除' + label() + '「' + preset.name + '」？绘图将保留。')) return;
+          if (kind() === 'studies') pins.delete(preset.name);
           profiles().splice(profiles().indexOf(preset), 1);
           persist();
         }));
+      if (kind() === 'studies') {
+        open.after(button(pins.has(preset.name) ? '取消置顶' : '置顶', () => {
+          if (!current()) return;
+          if (!pins.delete(preset.name)) pins.add(preset.name);
+          persist();
+        }));
+      }
       if ('config' in preset) card.querySelector('.jt-actions')!.before(previewAppearance(preset));
       for (const btn of card.querySelectorAll('button')) btn.disabled = loading;
       list.append(card);
@@ -495,10 +526,7 @@ export function createWorkspaces(deps: {
           name: input.value, theme: adapter.getThemePreset(), config: adapter.getChart().renderer.getConfig(),
         }));
       }
-      const studies = studyTemplateSchema.parse({
-        name: input.value, indicators: deps.getIndicators(),
-        natives: nativeStudySettings(adapter.getChart()).filter(item => item.type !== 'compare'),
-      });
+      const studies = studyTemplateSchema.parse(captureStudies(adapter, input.value, deps.getIndicators, kind() === 'studies'));
       store(kind() === 'studies' ? studies : workspaceSchema.parse({
         ...studies, market: meta.market, timeframe: meta.timeframe, layout: adapter.getGridLayout(),
         sync: adapter.getGridSync(), theme: adapter.getThemePreset(), grid: adapter.gridSettings(), preferences: capturePreferences(adapter),
@@ -506,7 +534,7 @@ export function createWorkspaces(deps: {
     } catch { notify('当前配置无法保存，请检查图格、指标与参数'); }
   };
   return {
-    root, refresh,
-    destroy() { retired = true; unobserve?.(); tabs.destroy(); },
+    root, refresh, hide: interactive.hide, pinned, applyStudy,
+    destroy() { retired = true; observer.disconnect(); interactive.hide(); unobserve?.(); tabs.destroy(); },
   };
 }

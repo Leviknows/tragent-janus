@@ -1,5 +1,5 @@
 import { Vela, toVelaTimeframe } from '@tragent-janus/adapter-vela';
-import { TimeframeSchema, TIMEFRAME_MS, type SymbolCatalogEntry as Entry, type Timeframe } from '@tragent-janus/protocol';
+import { TimeframeSchema, barOpen, shiftBar, type SymbolCatalogEntry as Entry, type Timeframe } from '@tragent-janus/protocol';
 import { watchEntries, type Directory } from './hubFeed';
 import { node, marketLabel } from './marketHubCompare';
 import { marketRows } from './marketHubModel';
@@ -103,8 +103,8 @@ export function createHistoryView(deps: MarketHubDeps, detach?: (options: Window
   const next = action('+1 根', () => step(1));
   const reload = action('刷新', () => void load());
   function step(direction: number) {
-    const tf = TIMEFRAME_MS[interval()];
-    const time = Math.floor((cutoff ?? recentClose) / tf) * tf + direction * tf;
+    const tf = interval();
+    const time = shiftBar(barOpen(cutoff ?? recentClose, tf), tf, direction);
     follow = false;
     cutoff = Math.max(0, Math.min(time, limit()));
     void load();
@@ -187,13 +187,13 @@ export function createHistoryView(deps: MarketHubDeps, detach?: (options: Window
         });
       }
       const range = poll ? chart.getVisibleRange() : null;
-      const manual = range && range.to < tail.openMs - TIMEFRAME_MS[tf] && range.from >= page[0]!.openMs;
+      const manual = range && range.to < shiftBar(tail.openMs, tf, -1) && range.from >= page[0]!.openMs;
       await chart.setMarket({
         symbol: target.marketId, timeframe: toVelaTimeframe(tf), force: true,
         data: page.map(({openMs, open, high, low, close, volume}) => ({ time: openMs, open, high, low, close, volume })),
         visibleRange: manual ? range : {
           from: page[Math.max(0, page.length - (chartArea.clientWidth < 500 ? 40 : 96))]!.openMs,
-          to: tail.openMs + TIMEFRAME_MS[tf] * 3,
+          to: shiftBar(tail.openMs, tf, 3),
         },
       });
       if (!valid()) return;

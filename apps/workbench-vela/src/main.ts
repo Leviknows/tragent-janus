@@ -1,17 +1,26 @@
 import './styles.css';
+import './toolbar.css';
+import { replaceStudies } from './studyTemplates';
+import { pickReplay } from './replayPicker';
+import { installTimeframeSearch } from './timeframeSearch';
+import { bindCellDrawings } from './cellDrawings';
+import { createDrawingStorage, openDrawingDocument } from './drawingDocuments';
+import { installDrawingFlyout } from './drawingFlyout';
+import { enhanceLayoutPicker } from './layoutPicker';
+import { moveMenuFocus } from './menuNavigation';
 import { createResearchDesk } from './researchDesk';
 import { beginMarketChange, viewportInsights } from './reviewContext';
 import { restorePreferences } from './workspaceExtras';
 import { createReviewPanel } from './reviewPanel';
 import { createPineEditor } from './pineEditor';
 import {
-  VelaAdapter, velaLayoutLabel, registerDrawingAction, VELA_LAYOUTS, VELA_THEME_PRESETS, checkCanonicalSeries, registerIcon, registerWidgetAction,
+  VelaAdapter, registerDrawingAction, VELA_THEME_PRESETS, checkCanonicalSeries, registerIcon, registerWidgetAction,
   type Vela, type VelaGridLayout, type VelaGridSync, type VelaThemePreset,
 } from '@tragent-janus/adapter-vela';
 import {
-  CanonicalIndicatorRequestSchema, JanusServiceError, SymbolCatalogEntrySchema, TIMEFRAME_MS, formatMarketId, parseMarketId,
+  CanonicalIndicatorRequestSchema, JanusServiceError, SymbolCatalogEntrySchema, shiftBar, formatMarketId, parseMarketId,
   type ApplyMarketSnapshotPayload, type BarSnapshot, type CanonicalIndicatorRequest,
-  type GetMarketAnalysisResponse, type IndicatorSeries, type IndicatorSpec, type LiveStreamState,
+  type DrawingIR, type GetMarketAnalysisResponse, type IndicatorSeries, type IndicatorSpec, type LiveStreamState,
   type MarketRef, type ReplayState, type SymbolCatalogEntry,
 } from '@tragent-janus/protocol';
 import { createQuoteFeed } from './quoteFeed';
@@ -37,10 +46,6 @@ import { createSymbolDialog, readSymbolFavorites, writeSymbolFavorites, type Sym
 
 const field = (id: string) => el<HTMLInputElement | HTMLSelectElement>(id);
 const menu = el('janus-menu-popover');
-const syncItems = [
-  ['crosshair', '十字线联动'], ['symbol', '品种联动'], ['interval', '周期联动'],
-  ['time', '时间轴联动'], ['drawings', '画线联动'],
-] as const;
 const streamLabels: Record<LiveStreamState, string> = {
   connected: '已连接', connecting: '连接中', reconnecting: '重新连接中',
   disconnected: '未连接', error: '连接异常',
@@ -53,6 +58,8 @@ let offline = true;
 let connecting = false;
 let revision = 0;
 let activeKey = '';
+let drawingDocument: ReturnType<typeof openDrawingDocument> | undefined;
+const drawingStorage = createDrawingStorage(() => localStorage, () => notify('浏览器存储不可用，画线仅在本页暂存，请导出备份'));
 let limit = 320;
 let noticeTimer: number;
 let selected: CanonicalIndicatorRequest[] = [];
@@ -83,7 +90,8 @@ let playback: ReturnType<typeof createReplayControls> | undefined;
 let alerts: ReturnType<typeof createAlerts> | undefined;
 let spaces: ReturnType<typeof createWorkspaces> | undefined;
 let unregisterPanels: (() => void) | undefined;
-const wiredRoots = new WeakSet<HTMLElement>();
+let wiredRoot: HTMLElement | undefined;
+let releaseToolbar: (() => void) | undefined;
 
 let activeBarSub: (() => void) | null = null;
 let streamState: LiveStreamState = 'disconnected';
@@ -125,6 +133,9 @@ const adapter: VelaAdapter = new VelaAdapter({
   sidebar: {
     top: ['janus.watchlist', 'janus.alerts', 'janus.depth', 'janus.flow', 'janus.tpo', 'janus.analysis', 'janus.drawings', 'janus.spaces', 'janus.ai'],
     bottom: ['objects', 'dataWindow'],
+  },
+  topbar: {
+    left: ['symbol', 'compare', 'timeframes', 'style', 'layout', 'indicators', 'janus.favoriteIndicators', 'undo-redo', 'actions'],
   },
   symbolMenuFromKey: false,
   onUserMarketSelect: (market, timeframe) => run(() => loadMarket({
@@ -183,27 +194,40 @@ function matches(req: CanonicalIndicatorRequest, study: CanonicalIndicatorReques
   return req.kind === study.kind && (!study.params?.period || (req.params?.period ?? study.params.period) === study.params.period);
 }
 
-function persist() {
+function persist(items: DrawingIR[]) {
   review?.refresh();
   if (activeKey) {
-    try { localStorage.setItem(activeKey, adapter.exportDrawingStore()); }
-    catch { notify('无法保存本地绘图，请导出 JSON 备份'); }
+    try {
+      if (!drawingDocument) throw Error('No writable document');
+      if (!drawingDocument.save(items)) {
+        restore(activeKey);
+        notify('另一页面已更新画线，本次修改未保存，已载入最新版本');
+      }
+    } catch { notify('无法保存本地绘图，请导出 JSON 备份'); }
   }
   sidePanels?.renderDrawings(adapter);
 }
 
 function restore(key: string) {
+  const meta = adapter.getCurrentSnapshot()?.meta;
+  if (!meta) return;
   activeKey = '';
+  drawingDocument = undefined;
   try {
-    const json = localStorage.getItem(key);
-    if (json) adapter.importDrawingStore(json);
-    else adapter.setDrawings([]);
+    const doc = openDrawingDocument(drawingStorage, meta.market, meta.timeframe, offline);
+    adapter.setDrawings(doc.items);
+    drawingDocument = doc;
   } catch {
     adapter.setDrawings([]);
-    notify('本地绘图不可用，未导入');
+    notify('本地绘图不可用，已暂停自动保存');
   }
   activeKey = key;
 }
+
+window.addEventListener('storage', event => {
+  if (!activeKey || !drawingDocument || (event.key !== null && event.key !== drawingDocument.key)) return;
+  if (drawingDocument.stale()) restore(activeKey);
+});
 
 function exportDrawings() {
   const link = document.createElement('a');
@@ -216,7 +240,7 @@ function exportDrawings() {
 async function importDrawingsFile(file: File) {
   const json = await file.text();
   if ((adapter.getDrawings().length || adapter.getReplayState().active) &&
-      !confirm('用导入的文件替换当前市场和周期的全部绘图？')) return;
+      !confirm('替换本品种跨周期共享的主图画线，以及当前周期的其他绘图？')) return;
   adapter.importDrawingStore(json);
   notify('已导入绘图');
 }
@@ -255,21 +279,14 @@ function menuItem(text: string, select: () => unknown, checked?: boolean, radio 
   menu.append(item);
 }
 
-function layoutMenu() {
-  for (const layout of VELA_LAYOUTS) {
-    menuItem(velaLayoutLabel(layout), () => adapter.setGridLayout(layout), adapter.getGridLayout() === layout, true);
-  }
-  menu.append(document.createElement('hr'));
-  const sync = adapter.getGridSync();
-  for (const [key, text] of syncItems) {
-    menuItem(text, () => {
-      adapter.setGridSync({ [key]: !sync[key] });
-      if (key === 'drawings' && !sync[key]) notify('仅将主图的公开绘图同步到同品种副图');
-    }, sync[key]);
-  }
-}
+let cancelPick: (() => void) | undefined;
 
 function replayMenu() {
+  menuItem('点选 K 线开始回放', () => {
+    playback?.pause();
+    cancelPick?.();
+    cancelPick = pickReplay(adapter, ms => void run(() => seekReplay(ms)));
+  });
   if (adapter.getReplayState().active) {
     menuItem('后退 1 根', () => playback?.manual(-1));
     menuItem('前进 1 根', () => playback?.manual(1));
@@ -366,10 +383,17 @@ function installActions() {
   registerIcon('janus-code', new XMLSerializer().serializeToString(icon([
     'M6 5 1 10 6 15M14 5 19 10 14 15M12 3 8 17',
   ])));
+  registerIcon('janus-star', new XMLSerializer().serializeToString(icon([
+    'M10 2l2.4 5 5.6.8-4 4 .95 5.5L10 14.7 5.05 17.3 6 11.8l-4-4L7.6 7z',
+  ])));
   registerIcon('janus-hub', new XMLSerializer().serializeToString(icon([
     'M2 3h7v8H2zM12 3h6v4h-6zM12 10h6v7h-6zM2 14h7v3H2z',
   ])));
   return [
+    registerWidgetAction({
+      id: 'janus.favoriteIndicators', target: 'topbar', label: '收藏的指标', icon: 'janus-star',
+      align: 'left', iconOnly: true, mobile: 'menu', run: () => indicatorDialog?.open(true),
+    }),
     registerDrawingAction({
       id: 'janus.ask-line', icon: 'janus-ai', label: '问 AI',
       surfaces: ['toolbar', 'menu', 'settings'],
@@ -428,14 +452,41 @@ function installActions() {
   ];
 }
 
-function installToolbarControls(chart: Vela) {
-  if (chart !== adapter.getChart()) return;
-  const { root } = adapter.getWorkspace();
-  if (wiredRoots.has(root)) return;
+const cellDocuments = new Map<string, ReturnType<typeof bindCellDrawings>>();
+function installToolbarControls(chart: Vela, id: string) {
+  const ws = adapter.getWorkspace();
+  const { root } = ws;
+  // After restoring a grid, the first cell mounted may be a secondary.
+  if (wiredRoot !== root) {
+    releaseToolbar?.();
+    releaseToolbar = undefined;
+    wiredRoot = root;
+  }
+  if (chart !== adapter.getChart()) {
+    cellDocuments.get(id)?.dispose();
+    cellDocuments.set(id, bindCellDrawings(adapter, id, chart, drawingStorage, () => offline, notify));
+    return;
+  }
+  if (releaseToolbar) return;
   const left = root.querySelector('.vela-widget-topbar .vela-widget-actions-left');
   const right = root.querySelector('.vela-widget-topbar .vela-topbar-right');
   if (!left || !right) throw new Error('Vela topbar unavailable');
-  wiredRoots.add(root);
+  const stopCell = ws.on('cell:destroyed', ({ id }) => {
+    cellDocuments.get(id)?.dispose();
+    cellDocuments.delete(id);
+  });
+  const stopLayouts = enhanceLayoutPicker(adapter, notify);
+  const stopDrawing = installDrawingFlyout(adapter.getWorkspace());
+  const stopSearch = installTimeframeSearch(root);
+  releaseToolbar = () => {
+    cancelPick?.();
+    stopLayouts();
+    stopCell();
+    stopDrawing();
+    stopSearch();
+    for (const doc of cellDocuments.values()) doc.dispose();
+    cellDocuments.clear();
+  };
   root.addEventListener('click', event => {
     if (!(event.target instanceof Element) || !event.target.closest('.vela-widget-symbol, .vela-mb-symbol')) return;
     if (adapter.getWorkspace().chart !== adapter.getChart() && getMode() === 'live') return;
@@ -456,9 +507,12 @@ function installToolbarControls(chart: Vela) {
 
   // refreshActions() empties Vela's action slots. Siblings live exactly as long
   // as this workspace, including when a renderer change rebuilds the topbar.
+  const templates = menuButton('janus.templates', '常用指标模板', ['M3 3h14v5H3zM3 12h14v5H3z'], () => {
+    for (const item of spaces?.pinned() ?? []) menuItem(item.name, () => spaces?.applyStudy(item));
+  });
+  templates.hidden = !spaces?.pinned().length;
   left.before(
-    menuButton('janus.layout', '多图布局与联动', ['M3 3h14v14H3z', 'M10 3v14M3 10h14'], layoutMenu),
-    menuButton('janus.replay', '防前视回放', '回放', replayMenu),
+    templates, menuButton('janus.replay', '防前视回放', '回放', replayMenu),
   );
   const privacy = actionButton('janus.private', '主图新绘图仅自己可见', ['M4 9h12v8H4z', 'M7 9V6a3 3 0 0 1 6 0v3']);
   privacy.onclick = () => setDefaultPrivate(!adapter.getDefaultOwnerPrivate());
@@ -702,10 +756,11 @@ function syncLiveSubscription() {
 
 function apply(snapshot: BarSnapshot, series: IndicatorSeries[], demo: boolean, replay?: ReplayState) {
   checkCanonicalSeries(series, snapshot.meta.snapshotVersion);
+  cancelPick?.();
   stopLiveSubscription();
   const key = drawingKey(snapshot.meta);
-  const changed = activeKey !== key;
-  if (changed || demo !== offline) {
+  const changed = activeKey !== key || demo !== offline;
+  if (changed) {
     adapter.setPriceLines([]);
     adapter.setMarks([]);
   }
@@ -836,7 +891,7 @@ async function stepReplay(delta: number) {
   const meta = adapter.getCurrentSnapshot()?.meta;
   const { asOfMs } = adapter.getReplayState();
   if (!meta || asOfMs === null) return;
-  const nextMs = Math.max(0, asOfMs + delta * TIMEFRAME_MS[meta.timeframe]);
+  const nextMs = Math.max(0, shiftBar(asOfMs, meta.timeframe, delta));
   if (delta > 0 && nextMs >= (offline ? meta.generatedAtMs : Date.now())) await exitReplay();
   else await seekReplay(nextMs, true);
 }
@@ -886,6 +941,36 @@ async function connect() {
 }
 
 async function restoreWorkspace(preset: WorkspacePreset, studiesOnly = false) {
+  if (studiesOnly) {
+    const chart = adapter.getWorkspace().chart;
+    const primary = chart === adapter.getChart();
+    const request = revision;
+    const available = await chart.availableNativeIndicators();
+    const allowed = new Set(available.filter(item => item.supported && !item.type.startsWith('janus.')).map(item => item.type));
+    if (revision !== request || chart !== adapter.getWorkspace().chart) return;
+    const version = adapter.getCurrentSnapshot()?.meta.snapshotVersion;
+    if (!version) return;
+    if (primary && !offline && !bridge.isConnected() && preset.indicators.length) throw Error('请连接本机桥以加载主图指标');
+    if (primary) stopLiveSubscription();
+    try {
+      const series = primary && !offline ? await fetchIndicators(bridge, version, preset.indicators) : [];
+      if (revision !== request || chart !== adapter.getWorkspace().chart || version !== adapter.getCurrentSnapshot()?.meta.snapshotVersion) return;
+      checkCanonicalSeries(series, version);
+      updatingStudies = true;
+      const skipped = replaceStudies(chart, preset, allowed, primary);
+      if (primary) {
+        adapter.setCanonicalIndicators(series);
+        selected = preset.indicators;
+      }
+      notify(skipped ? '已套用可用指标，跳过当前图格不支持的指标' : '已套用「' + preset.name + '」');
+    } finally {
+      updatingStudies = false;
+      if (primary && revision === request) syncLiveSubscription();
+    }
+    indicatorDialog?.sync();
+    refresh();
+    return;
+  }
   const meta = await loadMarket({
     ...currentMarket(), market: preset.market, timeframe: preset.timeframe, indicators: preset.indicators,
     asOfMs: adapter.getReplayState().asOfMs,
@@ -900,18 +985,16 @@ async function restoreWorkspace(preset: WorkspacePreset, studiesOnly = false) {
   const allowed = new Set(available.filter(item => item.supported && !item.type.startsWith('janus.')).map(item => item.type));
   updatingStudies = true;
   try {
-    for (const h of chart.indicators()) if (h.nativeType && !h.nativeType.startsWith('janus.') && !(studiesOnly && h.nativeType === 'compare')) h.remove();
+    for (const h of chart.indicators()) if (h.nativeType && !h.nativeType.startsWith('janus.')) h.remove();
     for (const { type, inputs, visible } of preset.natives) {
       if (!allowed.has(type)) continue;
       const handle = chart.addNativeIndicator(type, { inputs });
       if (visible === false) handle.setVisible(false);
     }
-    if (!studiesOnly) {
-      adapter.setGridLayout(preset.layout);
-      adapter.restoreGridCells(preset.grid, allowed, preset.sync);
-      setThemePreset(preset.theme);
-      restorePreferences(adapter, preset.preferences);
-    }
+    adapter.setGridLayout(preset.layout);
+    adapter.restoreGridCells(preset.grid, allowed, preset.sync);
+    setThemePreset(preset.theme);
+    restorePreferences(adapter, preset.preferences);
   } finally { updatingStudies = false; }
   indicatorDialog?.sync();
   refresh();
@@ -920,15 +1003,7 @@ async function restoreWorkspace(preset: WorkspacePreset, studiesOnly = false) {
 
 function wireControls() {
   menu.role = 'menu';
-  menu.onkeydown = event => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const items = [...menu.querySelectorAll('button')];
-    const index = items.findIndex(item => item === document.activeElement);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-      : index + (event.key === 'ArrowDown' ? 1 : -1);
-    items.at(next % items.length)?.focus();
-  };
+  menu.onkeydown = event => moveMenuFocus(event, [...menu.querySelectorAll('button')]);
   el('bridge').onsubmit = event => {
     event.preventDefault();
     run(connect);
@@ -1018,6 +1093,7 @@ async function start() {
   await adapter.mount(el('chart-host'), {
     onDrawingChange: persist,
     onReplayChange: () => {
+      for (const doc of cellDocuments.values()) doc.refresh();
       if (updatingStudies) return;
       syncQuoteSubscription();
       refresh();
@@ -1102,7 +1178,7 @@ async function start() {
     }),
     adapter.mountSidePanel({
       id: 'janus.spaces', label: '工作区', icon: 'janus-spaces', order: 35,
-      element: spaces.root, onShow: spaces.refresh, width: 320, minWidth: 270, maxWidth: 440, resizable: true,
+      element: spaces.root, onShow: spaces.refresh, onHide: spaces.hide, width: 320, minWidth: 270, maxWidth: 440, resizable: true,
     }),
   ];
   unregisterPanels = () => { unregisterTools.forEach(stop => stop()); unregisterBase(); };
@@ -1140,6 +1216,7 @@ window.addEventListener('pagehide', event => {
   if (event.persisted) return;
   stopLiveSubscription();
   quoteFeed.stop();
+  releaseToolbar?.();
   symbolDialog?.destroy();
   indicatorDialog?.destroy();
   playback?.destroy();

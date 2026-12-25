@@ -12,12 +12,13 @@ import {
   type Timeframe,
 } from '@tragent-janus/protocol';
 import {
-  OKX_INTERVALS,
+  okxInterval,
   normalizeBinanceSymbol,
   normalizeOkxSymbol,
   parseCandle,
   parseOkxCandles,
 } from './exchanges.js';
+import { aggregateBars, aggregation } from './intervals.js';
 import { prepareCanonicalIndicators } from './indicators.js';
 import { buildBarSnapshot, type SnapshotCache } from './snapshot.js';
 
@@ -82,7 +83,7 @@ function parseMessage(
   const arg = message.arg;
   if (isObject(arg) && (
     (arg.instId != null && arg.instId !== symbol) ||
-    (arg.channel != null && arg.channel !== 'candle' + OKX_INTERVALS[timeframe])
+    (arg.channel != null && arg.channel !== 'candle' + okxInterval(timeframe))
   )) return [];
   return parseOkxCandles(message.data, timeframe, nowMs);
 }
@@ -92,7 +93,10 @@ function createBarStream(
   { now, cache, getBars, createWebSocket = (url) => new WebSocket(url), heartbeatMs = 20_000 }: StreamContext,
 ) {
   const subscribers = new Set<Subscriber>();
-  const url = socketUrl(market, symbol, timeframe);
+  const group = aggregation(market.venue, timeframe);
+  const source = group?.source ?? timeframe;
+  const url = socketUrl(market, symbol, source);
+  let parts: Bar[] = [];
   let state: LiveStreamState = 'connecting';
   let bars: Bar[] = [];
   let maxLimit = 0;
@@ -149,7 +153,8 @@ function createBarStream(
     if (!subscribers.size || retry) return;
     retry = setTimeout(() => {
       retry = undefined;
-      connect();
+      if (group) void seed();
+      else connect();
     }, Math.min(1_000 * 2 ** attempt++, 15_000));
     retry.unref();
     status('reconnecting');
@@ -178,7 +183,7 @@ function createBarStream(
         if (market.venue === 'okx') {
           try {
             ws.send(JSON.stringify({
-              op: 'subscribe', args: [{ channel: 'candle' + OKX_INTERVALS[timeframe], instId: symbol }],
+              op: 'subscribe', args: [{ channel: 'candle' + okxInterval(source), instId: symbol }],
             }));
           } catch {
             return failed();
@@ -196,12 +201,28 @@ function createBarStream(
         const nowMs = now();
         let updates: Bar[];
         try {
-          updates = parseMessage(event, market.venue, symbol, timeframe, nowMs);
+          updates = parseMessage(event, market.venue, symbol, source, nowMs);
         } catch {
           status('error', 'Invalid exchange candle message');
           return;
         }
-        for (const bar of updates) publish(bar, nowMs);
+        for (const bar of updates) {
+          if (!group) { publish(bar, nowMs); continue; }
+          // WebSocket candles carry cumulative volume. Replace a tick, never add it twice.
+          // A close confirmation can arrive after the next sub-bar. Keep the
+          // last two or three in time order and never regress a confirmed part.
+          const index = parts.findIndex(part => part.openMs === bar.openMs);
+          if (index >= 0) {
+            if (parts[index]!.closed && !bar.closed) continue;
+            parts[index] = bar;
+          } else {
+            parts.push(bar);
+            parts = parts.sort((a, b) => a.openMs - b.openMs).slice(-group.count);
+            if (parts[0]!.openMs > bar.openMs) continue;
+          }
+          const bucket = aggregateBars(parts, timeframe, nowMs).at(-1);
+          if (bucket && bucket.closeMs >= parts.at(-1)!.closeMs) publish(bucket, nowMs);
+        }
       });
     } catch {
       status('error', 'Unable to connect to exchange');
@@ -218,6 +239,12 @@ function createBarStream(
       const limit = maxLimit;
       try {
         const snapshot = await getBars({ market, timeframe, limit, asOfMs: null, includeUnclosed: true });
+        if (group && !socket && subscribers.size) {
+          const recent = await getBars({ market, timeframe: source, limit: group.count, asOfMs: null, includeUnclosed: true });
+          parts = [...recent.bars];
+          // No socket can race this read. Replace stale pre-disconnect partials.
+          bars = [];
+        }
         if (!subscribers.size) break;
         // A larger subscriber can join mid-stream. Never overwrite a live update with its REST seed.
         const first = bars[0]?.openMs ?? Infinity;

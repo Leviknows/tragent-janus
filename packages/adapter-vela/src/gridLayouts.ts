@@ -1,7 +1,10 @@
 import { registerLayout } from '@luxalgo/vela/workspace';
 
 const rectangles = {
-  '1x1': '1', '1x2': '2h', '2x1': '2v', '2x2': '4', '3x2': 'g3x2', '3x3': 'g3x3',
+  '1x1': '1', '1x2': '2h', '1x3': 'g1x3', '1x4': 'g1x4',
+  '2x1': '2v', '2x2': '4', '2x3': 'g2x3', '2x4': '8',
+  '3x1': 'g3x1', '3x2': 'g3x2', '3x3': 'g3x3', '3x4': 'g3x4',
+  '4x1': 'g4x1', '4x2': 'g4x2', '4x3': 'g4x3', '4x4': 'g4x4',
 };
 const asymmetric = {
   'left-2': ['左大 · 右二', ['a b', 'a c']],
@@ -14,6 +17,10 @@ const asymmetric = {
 
 export type VelaGridLayout = keyof typeof rectangles | keyof typeof asymmetric;
 export const VELA_LAYOUTS = [...Object.keys(rectangles), ...Object.keys(asymmetric)] as VelaGridLayout[];
+
+export function velaLayoutAreas(layout: VelaGridLayout): readonly string[] | undefined {
+  return Object.hasOwn(asymmetric, layout) ? asymmetric[layout as keyof typeof asymmetric][1] : undefined;
+}
 
 export function velaLayoutLabel(layout: VelaGridLayout): string {
   return Object.hasOwn(asymmetric, layout) ? asymmetric[layout as keyof typeof asymmetric][0] : layout;

@@ -6,6 +6,12 @@ import {
   type DrawingStoreFile, type MarketRef, type Timeframe,
 } from '@tragent-janus/protocol';
 
+// Pane coordinates, replay annotations and agent layers depend on their series.
+export function isCrossTimeframeDrawing(item: DrawingIR) {
+  return item.meta.author === 'owner' && item.meta.asOfMs == null && !item.meta.tag?.startsWith('review:')
+    && (!item.paneId || item.paneId === 'price');
+}
+
 const velaTypes = {
   trend_line: 'trendline',
   horizontal_line: 'hline',

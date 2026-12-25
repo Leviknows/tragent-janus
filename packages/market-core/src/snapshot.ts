@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   BarSnapshotSchema,
   JanusServiceError,
-  TIMEFRAME_MS,
+  TIMEFRAME_MS, shiftBar,
   canonicalizeSnapshotInput,
   type Bar,
   type BarSnapshot,
@@ -12,17 +12,22 @@ import {
   type Timeframe,
 } from '@tragent-janus/protocol';
 
+function month(ms: number) {
+  const date = new Date(ms);
+  return date.getUTCFullYear() * 12 + date.getUTCMonth();
+}
+
 /** Both bounds identify missing bar opens, inclusive. */
 export function detectGaps(bars: readonly Bar[], timeframe: Timeframe): Gap[] {
-  const step = TIMEFRAME_MS[timeframe];
   const gaps: Gap[] = [];
   for (let i = 1; i < bars.length; i++) {
     const start = bars[i - 1]!.openMs;
-    const distance = bars[i]!.openMs - start;
-    if (distance > step) {
-      const missingBars = Math.ceil(distance / step) - 1;
-      gaps.push({ fromMs: start + step, toMs: start + missingBars * step, missingBars });
-    }
+    const end = bars[i]!.openMs;
+    const missingBars = (timeframe === '1M' ? month(end) - month(start)
+      : Math.ceil((end - start) / TIMEFRAME_MS[timeframe])) - 1;
+    if (missingBars > 0) gaps.push({
+      fromMs: shiftBar(start, timeframe), toMs: shiftBar(start, timeframe, missingBars), missingBars,
+    });
   }
   return gaps;
 }
@@ -40,7 +45,7 @@ export function truncateBarsForRequest(
     if (req.toMs != null && bar.openMs > req.toMs) return false;
     if (req.includeUnclosed === false && !bar.closed) return false;
     if (req.asOfMs != null || req.includeUnclosed === false) {
-      return bar.closeMs <= cutoff && bar.openMs + TIMEFRAME_MS[timeframe] <= cutoff;
+      return bar.closeMs <= cutoff && shiftBar(bar.openMs, timeframe) <= cutoff;
     }
     return true;
   }).slice(-req.limit);

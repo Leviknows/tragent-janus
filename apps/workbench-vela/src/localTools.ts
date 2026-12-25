@@ -30,7 +30,7 @@ const gridSchema = z.object({
     comparisons: z.array(z.object({
       market: marketSchema, scale: z.enum(['same', 'new-pane', 'new-scale']), visible: z.boolean().optional(),
     })).max(12),
-  })).min(1).max(9),
+  })).min(1).max(16),
 });
 const zone = z.string().max(80).refine(value => {
   if (value === 'exchange') return true;
@@ -42,7 +42,7 @@ const panelId = z.string().regex(/^(?:janus\.[a-z-]+|[a-zA-Z][a-zA-Z0-9-]{0,40})
 const weights = z.array(z.number().positive().max(100_000)).min(1).max(9);
 // Bare numbers denote minutes in Vela. A raw "1m" would select a month.
 export const timeframePins = z.array(z.string().max(8).refine(tf => !!normalizeVelaTimeframe(tf))
-  .transform(tf => toVelaTimeframe(normalizeVelaTimeframe(tf)!))).max(12).transform(pins => [...new Set(pins)]);
+  .transform(tf => toVelaTimeframe(normalizeVelaTimeframe(tf)!))).max(16).transform(pins => [...new Set(pins)]);
 const preset = z.object({ inputs: studyInputs, props: studyInputs.optional() });
 const presetName = z.string().trim().min(1).max(80);
 const drawingType = inputKey.refine(key => /^[a-z][a-z0-9_-]*$/i.test(key));
@@ -85,7 +85,7 @@ export const preferencesSchema = z.object({
     statuslineParts: z.object({
       logo: z.boolean(), name: z.boolean(), market: z.boolean(), ohlc: z.boolean(), change: z.boolean(),
     }).partial().optional(),
-  })).max(9).optional(),
+  })).max(16).optional(),
 });
 export type WorkspacePreferences = z.infer<typeof preferencesSchema>;
 
@@ -93,7 +93,7 @@ export const workspaceSchema = studyTemplateSchema.extend({
   market: marketSchema, timeframe: TimeframeSchema,
   theme: z.enum(VELA_THEME_PRESETS), layout: z.enum(VELA_LAYOUTS),
   sync: z.object({
-    crosshair: z.boolean(), symbol: z.boolean(), interval: z.boolean(), time: z.boolean(), drawings: z.boolean(),
+    crosshair: z.boolean(), symbol: z.boolean(), interval: z.boolean(), time: z.boolean(), style: z.boolean().optional(), drawings: z.boolean(),
   }),
   grid: gridSchema.optional(), preferences: preferencesSchema.optional(),
 }).refine(({ grid, layout, market, timeframe }) => {

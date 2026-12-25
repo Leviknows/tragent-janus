@@ -1,6 +1,6 @@
 import {
   createTheme, DataUnavailableError, registerSidePanel, registerWidgetAttachment, sharedBarStore,
-  type BarRange, type DataProvider, type MarketSwitch, type OHLCV, type ScriptingEngine,
+  type BarRange, type DataProvider, type MarketSwitch, type OHLCV, type SerializedDrawing, type ScriptingEngine,
   type SidebarComposition, type ThemeInput, type UiTheme, type Vela, type WidgetContext,
 } from '@luxalgo/vela';
 import type { TopbarComposition } from '@luxalgo/vela/widget';
@@ -17,6 +17,7 @@ import {
   checkCanonicalSeries, ensureCanonicalNativesRegistered, sanitizeOverlayLabel, VelaCanonicalManager,
 } from './canonicalIndicators.js';
 import { fromVelaLayout, registerJanusLayouts, toVelaLayout, type VelaGridLayout } from './gridLayouts.js';
+import { isCrossTimeframeDrawing } from './drawingsStore.js';
 import { VelaDrawingSync } from './drawingSync.js';
 import { SecondaryDrawings } from './secondaryDrawings.js';
 import { ensureVelaZhLocale } from './locale.js';
@@ -91,6 +92,7 @@ export interface VelaGridSync {
   symbol: boolean;
   interval: boolean;
   time: boolean;
+  style?: boolean;
   drawings: boolean;
 }
 
@@ -126,18 +128,22 @@ export function canApplyLiveBar(snapshot: BarSnapshot | null, replayActive: bool
 }
 
 const intervals: Record<Timeframe, string> = {
-  '1m': '1', '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D',
+  '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '45m': '45',
+  '1h': '60', '2h': '120', '3h': '180', '4h': '240', '6h': '360', '8h': '480', '12h': '720',
+  '1d': 'D', '1w': 'W', '1M': 'M',
 };
 
 export function normalizeVelaTimeframe(tf: string): Timeframe | null {
   const value = tf.trim();
   if (value === '1D' || value === '1440') return '1d';
+  if (value === '1W') return '1w';
+  if (value === '1mo') return '1M';
   return TimeframeSchema.options.find(t => t === value || intervals[t] === value) ?? null;
 }
 
 export function toVelaTimeframe(tf: Timeframe): string {
   // The widget reads an "m" suffix as months. Use bare minutes for intraday minute bars.
-  return tf.endsWith('m') ? intervals[tf] : tf;
+  return tf.endsWith('m') || tf === '1M' || tf === '1w' ? intervals[tf] : tf;
 }
 
 function toVelaBar({ openMs, open, high, low, close, volume }: Bar): OHLCV {
@@ -150,7 +156,7 @@ function toVelaBars(bars: readonly Bar[]): OHLCV[] {
 
 const providers = ['binance', 'binance_perp', 'okx', 'okx_perp'] as const;
 const defaultTopbar: TopbarComposition = {
-  left: ['symbol', 'compare', 'timeframes', 'style', 'indicators', 'undo-redo', 'actions'],
+  left: ['symbol', 'compare', 'timeframes', 'style', 'layout', 'indicators', 'undo-redo', 'actions'],
   right: ['actions', 'panels', 'screenshot', 'fullscreen'],
 };
 const initialReplay: ReplayState = {
@@ -373,14 +379,14 @@ export class VelaAdapter implements ChartAdapter {
       live: Boolean(this.options.feedBridge), volume: false, animations: false, persist: false,
       locale: 'zh-CN', theme: VELA_THEMES[this.themePreset],
       nativeBackend: this.rendererMode === 'auto' ? 'auto' : this.rendererMode === 'canvas' ? 'canvas2d' : 'webgl2',
-      // Keep the primary chart alive when moving between eight or fewer cells and nine.
-      maxWebglCells: 9,
+      // Keep the primary chart alive across the native 4 × 4 picker (no backend change).
+      maxWebglCells: 16,
       providers: this.buildProviders(), engines, topbar: this.options.topbar ?? defaultTopbar,
       ...(this.options.sidebar !== undefined ? { sidebar: this.options.sidebar } : {}),
       symbolMenuFromKey: this.options.symbolMenuFromKey ?? true,
       sync: {
         crosshair: false, symbol: sync?.symbol, timeframe: sync?.interval,
-        viewport: sync?.time, drawings: false,
+        viewport: sync?.time, style: sync?.style, drawings: false,
       },
     });
     this.reflectTheme();
@@ -391,6 +397,14 @@ export class VelaAdapter implements ChartAdapter {
     // ws.chart follows focus. Snapshot ownership stays with the original cell.
     if (primaryId && ws.cell(primaryId)) ws.setActiveCell(primaryId);
     this.primary = ws.active;
+    // The SDK picker calls setLayout directly, including with a LayoutDefinition.
+    // Park public copies before shrinking the grid and keep the snapshot owner alive.
+    const setLayout = ws.setLayout.bind(ws);
+    ws.setLayout = layout => {
+      this.projectLinkedDrawings('park');
+      if (this.primary) ws.setActiveCell(this.primary.id);
+      setLayout(layout);
+    };
     const chart = this.primary.chart;
     this.sync = new VelaDrawingSync(chart, () => this.replay.asOfMs, items => {
       if (this.linkDrawings) this.projectLinkedDrawings();
@@ -433,14 +447,15 @@ export class VelaAdapter implements ChartAdapter {
       });
       if (cell !== this.primary) {
         const project = () => this.projectSecondary(cell);
-        chart.on('load:start', project);
+        const projectMarket = () => {
+          if (this.linkDrawings) this.projectLinkedDrawings(cell);
+          else project();
+        };
+        chart.on('load:start', projectMarket);
         chart.on('drawing:history', project);
         chart.on('drawing:edited', project);
         chart.on('drawing:replaced', () => this.secondary.get(cell.id)?.replaced(chart));
-        chart.on('market:changed', () => {
-          if (this.linkDrawings) this.projectLinkedDrawings();
-          else project();
-        });
+        chart.on('market:changed', projectMarket);
         if (this.snapshot) this.refreshCell(cell, !this.useInlineData);
       }
       this.options.onChartCreated?.(chart, cell.id);
@@ -661,6 +676,13 @@ export class VelaAdapter implements ChartAdapter {
 
   applyLiveBar(event: LiveBarEvent): boolean {
     if (!canApplyLiveBar(this.snapshot, this.replay.active, event)) return false;
+    // Vela exposes the requested market immediately but emits market:changed
+    // only after loading history. An old tick must not supersede that load
+    // with a setMarket() back to the previous interval.
+    const chart = this.getChart();
+    const { symbol, timeframe } = chart.market;
+    const requested = symbol && marketOf(chart, symbol);
+    if (requested && timeframe && !this.matches(requested, normalizeVelaTimeframe(timeframe))) return false;
     const { bar, meta, indicators } = event;
     const last = this.displayed.at(-1);
     if (last && bar.openMs < last.openMs) return false;
@@ -672,13 +694,13 @@ export class VelaAdapter implements ChartAdapter {
     this.displayed = trimmed ? bars.slice(-meta.barCount) : bars;
     this.snapshot = { meta, bars: [...this.displayed] };
     this.replay.snapshotVersion = meta.snapshotVersion;
-    if (!trimmed && this.primaryOnBar && !this.getChart().market.offline) {
+    if (!trimmed && this.primaryOnBar && !chart.market.offline) {
       this.primaryOnBar(toVelaBar(bar));
       for (const onBar of this.aliasStreams) onBar(toVelaBar(bar));
     } else {
       this.setPrimaryMarket({
         symbol: formatMarketId(meta.market), timeframe: toVelaTimeframe(meta.timeframe),
-        data: toVelaBars(this.displayed), visibleRange: this.getChart().getVisibleRange() ?? undefined,
+        data: toVelaBars(this.displayed), visibleRange: chart.getVisibleRange() ?? undefined,
       });
       // A matching secondary can keep the old shared upstream alive after
       // the primary has switched to inline data. Advance both in lockstep.
@@ -865,13 +887,7 @@ export class VelaAdapter implements ChartAdapter {
   getGridLayout(): VelaGridLayout { return this.gridLayout; }
 
   setGridLayout(layout: VelaGridLayout): void {
-    const ws = this.getWorkspace();
-    // Pooled cells retain their documents. Never park a copy its owner might revoke.
-    this.projectLinkedDrawings('park');
-    if (this.primary) ws.setActiveCell(this.primary.id);
-    ws.setLayout(toVelaLayout(layout));
-    this.gridLayout = fromVelaLayout(ws.layout.id);
-    this.projectLinkedDrawings();
+    this.getWorkspace().setLayout(toVelaLayout(layout));
   }
 
   // Portable profiles contain configuration only. The SDK state document also
@@ -905,12 +921,12 @@ export class VelaAdapter implements ChartAdapter {
 
   restoreGridCells(grid: VelaGridSettings | undefined, allowed: ReadonlySet<string>, sync: VelaGridSync): void {
     const ws = this.getWorkspace();
-    if (!grid || !this.primary) return this.setGridSync(sync);
+    if (!grid || !this.primary) return this.setGridSync({ style: false, ...sync });
     const slot = ws.cells()[grid.primary];
     if (!slot || ws.cells().length !== grid.cells.length) throw new Error('图格数量与布局不匹配');
     // Make the primary authoritative for linked fields. Some cells may still
     // be loading asynchronously when the native sync links are re-enabled.
-    this.setGridSync({ symbol: false, interval: false, drawings: false });
+    this.setGridSync({ symbol: false, interval: false, style: false, drawings: false });
     if (slot !== this.primary) ws.swapCells(slot.id, this.primary.id);
     this.clearComparisons();
     const cells = ws.cells();
@@ -943,7 +959,7 @@ export class VelaAdapter implements ChartAdapter {
     return {
       crosshair: Boolean(sync.get('crosshair')), symbol: Boolean(sync.get('symbol')),
       interval: Boolean(sync.get('timeframe')), time: Boolean(sync.get('viewport')),
-      drawings: this.linkDrawings,
+      style: Boolean(sync.get('style')), drawings: this.linkDrawings,
     };
   }
 
@@ -955,6 +971,7 @@ export class VelaAdapter implements ChartAdapter {
     if (patch.symbol !== undefined) sync.set('symbol', patch.symbol);
     if (patch.interval !== undefined) sync.set('timeframe', patch.interval);
     if (patch.time !== undefined) sync.set('viewport', patch.time);
+    if (patch.style !== undefined) sync.set('style', patch.style);
     this.projectLinkedDrawings();
   }
 
@@ -968,6 +985,12 @@ export class VelaAdapter implements ChartAdapter {
     const layers = this.secondary.get(cell.id);
     if (!layers || this.ws?.cell(cell.id) !== cell) return;
     layers.project(cell.chart, this.secondaryScope(cell.chart), this.replay.asOfMs);
+  }
+
+  // Native cell notebooks must never re-import a primary projection or a
+  // review as a new owner drawing when switching markets.
+  isSecondaryOverlay(cellId: string, doc: SerializedDrawing): boolean {
+    return doc.id.startsWith(copyPrefix) || !!this.secondary.get(cellId)?.find(doc);
   }
 
   getSecondaryDrawings(): DrawingIR[] {
@@ -995,22 +1018,29 @@ export class VelaAdapter implements ChartAdapter {
     if (doc) this.secondary.get(cell.id)?.adopt(doc);
   }
 
-  private projectLinkedDrawings(mode?: 'park'): void {
+  private projectLinkedDrawings(target?: 'park' | ChartCell): void {
     if (!this.ws || !this.primary || !this.sync) return;
     const primary = this.primary.chart;
     const market = marketOf(primary, primary.market.symbol ?? '');
     const symbol = market && formatMarketId(market);
-    const shared = mode !== 'park' && this.linkDrawings && this.snapshot && symbol === formatMarketId(this.snapshot.meta.market)
+    const shared = target !== 'park' && this.linkDrawings && this.snapshot && symbol === formatMarketId(this.snapshot.meta.market)
       ? this.sync.publicSerializedDrawings() : [];
-    for (const cell of this.ws.cells()) {
+    const acrossIntervals = shared.filter(doc => {
+      const id = this.primaryDrawingId(doc.id);
+      const item = id && this.drawings.store.get(id);
+      return !!item && isCrossTimeframeDrawing(item);
+    });
+    const cells = target && target !== 'park' ? [target] : this.ws.cells();
+    for (const cell of cells) {
       if (cell === this.primary) continue;
       const chart = cell.chart;
-      if (mode === 'park') this.secondary.get(cell.id)?.project(chart, null, this.replay.asOfMs);
+      if (target === 'park') this.secondary.get(cell.id)?.project(chart, null, this.replay.asOfMs);
       else this.projectSecondary(cell);
       const doc = chart.drawings.toJSON();
       const local = doc.drawings.filter(item => !item.id.startsWith(copyPrefix));
       const other = marketOf(chart, chart.market.symbol ?? '');
-      const copies = other && formatMarketId(other) === symbol ? shared : [];
+      const sameInterval = normalizeVelaTimeframe(chart.market.timeframe ?? '') === this.snapshot?.meta.timeframe;
+      const copies = other && formatMarketId(other) === symbol ? (sameInterval ? shared : acrossIntervals) : [];
       if (copies.length || local.length !== doc.drawings.length) {
         chart.drawings.fromJSON({
           ...doc, drawings: [...local, ...copies.map(item => ({

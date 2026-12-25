@@ -243,7 +243,7 @@ function pendingResponse() {
   return { fetchImpl, resolve };
 }
 
-const markets: [MarketRef, Timeframe, string, string?][] = [
+const markets: [MarketRef, Exclude<Timeframe, '1M'>, string, string?][] = [
   [binance, '1m', 'wss://stream.binance.com:9443/ws/btcusdt@kline_1m'],
   [{ ...binance, marketType: 'perp', symbol: 'btc-usdt' }, '5m', 'wss://fstream.binance.com/ws/btcusdt@kline_5m'],
   [okx, '4h', 'wss://ws.okx.com:8443/ws/v5/business', 'candle4H'],
@@ -253,6 +253,47 @@ const markets: [MarketRef, Timeframe, string, string?][] = [
 describe('live candles', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('seeds a composite candle and replaces repeated live sub-bars without double-counting', async () => {
+    const step = 15 * minute;
+    let clock = start + 3 * step - 1;
+    const { all, createWebSocket } = sockets();
+    const fetchImpl = vi.fn(async () => Response.json([0, 1, 2].map(i => [...row(start + i * step), start + (i + 1) * step - 1])));
+    const core = createMarketCore({ createWebSocket, fetchImpl, now: () => clock });
+    const log = events();
+    const stop = core.subscribeBars({ market: binance, timeframe: '45m', limit: 3 }, log.emit);
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = all[0]!;
+    expect(ws.url).toContain('@kline_15m');
+    ws.open();
+    ws.emit('message', kline(start + 2 * step, false, 12, step));
+    expect(log.bars().at(-1)?.bar).toMatchObject({ openMs: start, close: 12, volume: 4.5, closed: false });
+    clock++;
+    ws.emit('message', kline(start + 2 * step, true, 11, step));
+    expect(log.bars().at(-1)?.bar).toMatchObject({ openMs: start, close: 11, closeMs: clock, volume: 4.5, closed: true });
+    stop();
+    core.close();
+  });
+
+  it('completes an out-of-order composite and ignores delayed provisional ticks', async () => {
+    const step = 15 * minute;
+    const { all, createWebSocket } = sockets();
+    const fetchImpl = async () => Response.json([[...row(start), start + step - 1]]);
+    const core = createMarketCore({ createWebSocket, fetchImpl, now: () => start + 3 * step });
+    const log = events();
+    const stop = core.subscribeBars({ market: binance, timeframe: '45m', limit: 3 }, log.emit);
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = all[0]!;
+    ws.open();
+    ws.emit('message', kline(start + 2 * step, true, 12, step));
+    expect(log.bars()).toHaveLength(0);
+    ws.emit('message', kline(start + step, true, 10, step));
+    expect(log.bars().at(-1)?.bar).toMatchObject({ openMs: start, close: 12, volume: 4.5, closed: true });
+    ws.emit('message', kline(start + 2 * step, false, 11, step));
+    expect(log.bars()).toHaveLength(1);
+    stop();
+    core.close();
+  });
 
   it.each(markets)('matches the REST close and snapshot hash for %j %s', async (market, timeframe, url, channel) => {
     const step = TIMEFRAME_MS[timeframe];

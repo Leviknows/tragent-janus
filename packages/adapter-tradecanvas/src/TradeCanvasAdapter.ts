@@ -60,6 +60,9 @@ export function canApplyLiveBar(snapshot: BarSnapshot | null, replayActive: bool
     formatMarketId(event.meta.market) === formatMarketId(market);
 }
 
+// Keep the existing TradeCanvas toolbar independent of the Vela provider's additional intervals.
+const toolbarTimeframes: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
+
 function marketRequest(symbol: string, timeframe: string) {
   const interval = TimeframeSchema.safeParse(timeframe);
   if (!interval.success) return null;
@@ -106,7 +109,7 @@ export class TradeCanvasAdapter implements ChartAdapter {
     return {
       name: 'janus-bridge',
       pagesBack: !!bridge,
-      supportedTimeframes: TimeframeSchema.options,
+      supportedTimeframes: toolbarTimeframes,
       searchSymbols: bridge?.searchSymbols?.bind(bridge),
       subscribeQuotes: (symbols, onQuotes) => {
         let stop: (() => void) | undefined;
@@ -188,15 +191,15 @@ export class TradeCanvasAdapter implements ChartAdapter {
         ...watchlist, quotes: watchlist.quotes === false ? false : { subscribeQuotes: feed.subscribeQuotes! },
       },
       searchSymbols: feed.searchSymbols && (query => feed.searchSymbols!(query)),
-      timeframes: [...TimeframeSchema.options], historyLimit: 1500,
+      timeframes: [...toolbarTimeframes], historyLimit: 1500,
       locale: 'zh-CN', theme: 'dark', ui,
       trading: false, layouts: false, features: NO_TRADING_FEATURES,
       resampleTimeframes: false, feedQuietAfter: 0,
       chartOptions: {
         numberLocale: 'zh-CN', renderer: this.options.renderer ?? 'webgl',
         features: {
-          trading: false, replay: false, timeframes: [...TimeframeSchema.options],
-          defaultTimeframeFavorites: [...TimeframeSchema.options],
+          trading: false, replay: false, timeframes: [...toolbarTimeframes],
+          defaultTimeframeFavorites: [...toolbarTimeframes],
         },
       },
       onSymbolChange: select, onTimeframeChange: select,

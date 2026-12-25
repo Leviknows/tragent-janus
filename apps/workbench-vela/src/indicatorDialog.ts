@@ -73,7 +73,7 @@ export interface IndicatorDialogDeps {
 }
 
 export interface IndicatorDialogHandle {
-  open(): void;
+  open(favoritesOnly?: boolean): void;
   close(): void;
   isOpen(): boolean;
   sync(): void;
@@ -756,7 +756,7 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
     detachChart();
   }
 
-  function open() {
+  function open(favoritesOnly = false) {
     if (destroyed) return;
     const host = deps.getHost();
     if (!dialog || dialog.positioner.parentElement !== host) {
@@ -776,7 +776,7 @@ export function createIndicatorDialog(deps: IndicatorDialogDeps): IndicatorDialo
       // Dialog.show() queues its state transition. Render synchronously for initial focus.
       opened = true;
       search.value = '';
-      section = 'canonical_all';
+      section = favoritesOnly ? 'favorites' : 'canonical_all';
       selected = undefined;
       error.textContent = '';
       cardGrid.scrollTop = 0;

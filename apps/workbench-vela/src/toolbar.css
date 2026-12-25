@@ -1,0 +1,92 @@
+/* Keep the SDK's 44px rail and button geometry. Only style the icon inside. */
+#chart-host .vela-ws-toolbar :is(.vela-dtb-icon, .vela-dtb-btn:not(.vela-dtb-collapse)) .vela-dtb-hit {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--vela-radius-md);
+}
+#chart-host .vela-ws-toolbar :is(.vela-dtb-icon, .vela-dtb-btn:not(.vela-dtb-collapse)) .vela-dtb-hit svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+#chart-host .vela-dtb [data-active="1"] .vela-dtb-hit:not(.vela-dtb-hit--arrow) {
+  color: var(--vela-bg);
+  background: var(--vela-fg);
+}
+#chart-host .vela-dtb-arrow:is([aria-expanded="true"], :focus-visible) { opacity: 1; }
+#chart-host .vela-dtb-arrow[aria-expanded="true"] .vela-dtb-hit { background: var(--vela-hover); }
+
+#chart-host .vela-lp { max-height: calc(100dvh - 70px); overflow-y: auto; }
+#chart-host .vela-lp-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: 108px;
+  gap: 4px;
+  margin: 8px auto 0;
+  border-top: 1px solid var(--vela-border);
+  padding-top: 10px;
+}
+#chart-host .vela-lp-preset { display: grid; place-items: center; height: 28px; padding: 3px; }
+#chart-host .vela-lp-preset[aria-pressed="true"] { background: var(--vela-hover); color: var(--vela-fg-bright); }
+.janus-layout-glyph {
+  display: grid;
+  grid-auto-rows: 1fr;
+  grid-auto-columns: 1fr;
+  width: 27px; height: 22px;
+  gap: 2px;
+}
+.janus-layout-glyph > span { border: 1px solid currentColor; border-radius: 2px; background: var(--vela-hover); }
+.janus-sync { display: grid; gap: 4px; margin-top: 4px; }
+#chart-host .vela-lp-sync-row { gap: 8px; padding-block: 5px; }
+#chart-host .vela-lp-label { max-width: 60px; white-space: normal; font-size: 12px; line-height: 19px; }
+#chart-host .vela-lp button:focus-visible { outline: 2px solid var(--vela-fg); outline-offset: 1px; }
+
+[data-slot~="janus-drawing-flyout"] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(227px, 100vw - 56px);
+  max-height: min(796px, 100dvh - 110px);
+  padding: 8px;
+  font: 13px/1.45 var(--vela-font, sans-serif);
+  color: var(--vela-fg);
+  background: var(--vela-surface);
+  border: 1px solid var(--vela-border);
+  border-radius: 0 10px 10px 0;
+  box-shadow: var(--vela-shadow);
+}
+#chart-host .vela-widget-topbar :is([data-action-id="janus.pine"], [data-action-id="janus.replay"]) { white-space: nowrap; }
+[data-action-id="janus.templates"][hidden] { display: none; }
+.janus-replay-pick {
+  position: absolute; z-index: 12; top: 54px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 12px; align-items: center; padding: 8px 12px; max-width: 90%;
+  background: var(--vela-surface); color: var(--vela-fg); border: 1px solid var(--vela-border);
+  border-radius: 9px; box-shadow: var(--vela-shadow); font-size: 13px; width: max-content;
+}
+.janus-replay-pick button { color: var(--vela-accent); background: none; border: none; cursor: pointer; }
+.janus-periods { min-width: 161px !important; max-height: min(540px, 75dvh); overflow-y: auto; overscroll-behavior: contain; }
+.janus-periods > [data-slot~="input"] {
+  position: sticky; top: 0; z-index: 1; background: var(--vela-surface); margin-bottom: 4px;
+}
+.janus-periods [hidden] { display: none; }
+.janus-periods [data-search-selected] { background: var(--vela-hover); }
+.janus-period-empty { display: block; padding: 12px 8px; font-size: 12px; color: var(--vela-fg-muted); }
+[data-slot~="janus-drawing-flyout"] > [data-slot~="input"] { flex: none; }
+.janus-tool-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 0;
+  font-size: 12px;
+}
+.janus-tool-heading, .janus-tool-row { display: flex; align-items: center; gap: 4px; min-height: 34px; }
+.janus-tool-heading { justify-content: space-between; padding-inline: 6px; color: var(--vela-fg-muted); }
+.janus-tool-row > button:first-child {
+  flex: 1; min-width: 0; height: 34px;
+  justify-content: start; padding-inline: 5px; font-size: 12px;
+}
+.janus-tool-row > button:first-child:is(:focus-visible, [aria-pressed="true"]),
+[data-slot~="janus-drawing-flyout"]:has(input:focus) [data-first] { background: var(--vela-hover); }
+@media (hover: hover) {
+  .janus-tool-row:not(:hover, :focus-within) > button:last-child[aria-pressed="false"] { opacity: 0; }
+}

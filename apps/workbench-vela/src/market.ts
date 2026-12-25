@@ -2,7 +2,7 @@ import type { VelaSymbolInfo, VelaWatchlistList } from '@tragent-janus/adapter-v
 import {
   BarSnapshotSchema, formatMarketId, GetIndicatorsResponseSchema, GetMarketAnalysisResponseSchema,
   InspectAsOfRequestSchema, InspectAsOfResponseSchema, JanusServiceError, parseMarketId,
-  SetMarketRequestSchema, SymbolCatalogEntrySchema, TIMEFRAME_MS,
+  SetMarketRequestSchema, SymbolCatalogEntrySchema, shiftBar,
   type BarSnapshot, type CanonicalIndicatorRequest, type GetMarketAnalysisResponse,
   type IndicatorSeries, type MarketRef, type SymbolCatalogEntry, type Timeframe,
 } from '@tragent-janus/protocol';
@@ -58,7 +58,7 @@ export async function fetchMarketAnalysis(
   const cutoff = result.meta.asOfMs;
   if (cutoff !== null) {
     const future = (openMs: number | null) =>
-      openMs !== null && openMs + TIMEFRAME_MS[result.meta.timeframe] > cutoff;
+      openMs !== null && shiftBar(openMs, result.meta.timeframe) > cutoff;
     // A zone formed earlier can still reveal a future fill or break.
     if (result.candlePatterns?.some(hit => future(hit.openMs)) ||
         result.fairValueGaps?.some(hit => future(hit.formedOpenMs) || future(hit.filledAtOpenMs)) ||
@@ -88,7 +88,7 @@ export function rewindCutoff(snapshot: BarSnapshot, count: number, asOfMs: numbe
   const target = visible.at(-count - 1);
   // Some venues report the last millisecond of the interval as the close. The
   // bridge includes the bar only after the full interval has elapsed.
-  return target ? Math.max(target.closeMs, target.openMs + TIMEFRAME_MS[snapshot.meta.timeframe]) : null;
+  return target ? Math.max(target.closeMs, shiftBar(target.openMs, snapshot.meta.timeframe)) : null;
 }
 
 export async function fetchIndicators(

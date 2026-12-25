@@ -197,13 +197,15 @@ Open **Pine 编辑器** to edit scripts and save local versions. For execution, 
 |---|---|
 | 行情 Hub | Apply multiple filters across your watchlist, inspect volume and 52-week ranges, drill into distributions, edit favorites in batches and open an independent chart with its own UTC cutoff. Compare up to four listings over periods from seven days to a year, including year to date. |
 | 品种搜索 | Choose **上市目录** to load available USDT spot and perpetual listings from Binance and OKX, or enter a pair such as `NEARUSDT`. Bridge search returns candidates. A successful candle read adds a new pair to the recent list. |
-| 画线归属与隔离 | Search Vela tools by name, star favorites, manage privacy and ask about a specific public drawing. |
+| 周期 | Search 16 intervals from one minute to one month. Press Enter to switch or Shift + Enter to pin a favorite. Weeks start on Monday at 00:00 UTC. |
+| 画线归属与隔离 | Your price drawings follow the same instrument across intervals. Secondary cells keep separate sketches. Use layout sync to mirror public drawings as locked copies. Agent layers, replay annotations and indicator-pane drawings stay on their original interval. |
 | 价格提醒 | Right-click the main price axis or select a line to create an alert. Inspect triggered alerts in the local history. Choose the last price, bid/ask midpoint or perpetual mark price. Enable browser notifications if desired. Alerts are local, one-shot and sample-based. A gap over 15 seconds resets the crossing baseline. |
 | 盘口深度 | Inspect 5, 10 or 20 levels per side, the spread, cumulative sizes and a ladder. Click a level to copy its price. |
 | 逐笔成交与足迹 | View the latest 25, 50 or 100 public trades and their volume by price, aggressor delta and point of control. This rolling sample can omit trades between polls. |
 | TPO 价格分布 | Explore 12, 24 or 48 closed bars in 12, 20 or 32 price bins. Each bar contributes one visit to each bin in its high-low range. Select a letter to inspect that period. |
-| 工作区 | Save per-cell markets, comparisons, indicators, layout ratios, time zone, favorites, drawing preferences, panels and appearance. Import and export JSON presets. Drawings and scripts stay separate. |
-| 回放 | Rewind or select a UTC cutoff, step by one bar or play at 0.5× to 4×. Every step waits for a bounded snapshot. |
+| 指标 | Open starred indicators from the top bar. Save and pin templates in **工作区 → 指标模板** and apply them to the focused cell. Server-calculated indicators run on the primary chart. |
+| 工作区 | Save per-cell markets, comparisons, indicators, layout ratios, time zone, favorites, drawing preferences and panels. Pan or zoom the sample chart in **外观**. JSON presets exclude drawings and scripts. |
+| 回放 | Pick a closed candle on the active chart, rewind or select a UTC cutoff, step by one bar or play at 0.5× to 4×. Every step waits for a bounded snapshot. |
 
 The mobile bar includes the Hub. The **更多** menu contains the panels and replay settings. Only connected sessions use exchange quotes, depth, public trades and price alerts. Replay pauses those feeds and hides live comparisons. The Hub labels synthetic demo prices explicitly. See [Vela data boundaries](./ARCHITECTURE.md#vela-market-tools) for details.
 
